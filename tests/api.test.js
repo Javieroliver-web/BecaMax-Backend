@@ -9,6 +9,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const http = require('node:http');
+const net = require('node:net');
 
 const recibidas = [];
 let respuestaFalsa = { status: 200, body: '[{"id":1}]', headers: { 'content-range': '0-0/1' } };
@@ -309,6 +310,78 @@ test('una alerta solo se guarda con filtros de los que manda la web', async () =
     { busqueda: 'música', tipo: 'fp', region: 'Andalucía', area: '', importeMin: 100, importeMax: null, plazo: 'abiertas', edad: 19, renta: null },
     { tipo: '', region: '', area: '', importeMin: null, importeMax: null, plazo: '', busqueda: '' },
   ]) assert.strictEqual((await guardar({ filtros })).status, 201);
+});
+
+// ── Fotos de perfil ──────────────────────────────────────────────────────────
+
+const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46]);
+// Como lo manda supabase-js desde el navegador: multipart con el archivo sin nombre de campo.
+function formulario(contenido, tipo) {
+  const f = new FormData();
+  f.append('cacheControl', '3600');
+  f.append('', new Blob([contenido], { type: tipo }));
+  return f;
+}
+// fetch() arregla la dirección antes de mandarla: para probar rutas torcidas
+// hay que escribir la petición a mano.
+function peticionCruda(method, ruta, cabeceras = '', cuerpo = '') {
+  return new Promise((ok, ko) => {
+    const { port } = servidorApp.address();
+    const s = net.connect(port, '127.0.0.1', () => s.write(
+      `${method} ${ruta} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nx-becamax-client: 1\r\ncookie: sb-access-token=token-de-javi\r\n${cabeceras}Content-Length: ${Buffer.byteLength(cuerpo)}\r\n\r\n${cuerpo}`));
+    let datos = '';
+    s.on('data', (d) => { datos += d; }).on('end', () => ok(Number(datos.split(' ')[1]))).on('error', ko);
+  });
+}
+
+test('la foto de perfil se sube a la carpeta propia y llega con el token del usuario', async () => {
+  const subir = (cuerpo, method = 'POST', cabeceras = {}) => fetch(`${base}/api/storage/object/avatars/id-de-javi/id-de-javi-0.123.jpeg`, {
+    method, headers: { 'x-becamax-client': '1', 'x-upsert': 'true', ...SESION_JAVI, ...cabeceras }, body: cuerpo,
+  });
+  assert.strictEqual((await subir(formulario(JPEG, 'image/jpeg'))).status, 200);
+  assert.strictEqual((await subir(JPEG, 'PUT', { 'content-type': 'image/jpeg' })).status, 200);
+  const subidas = recibidas.filter((x) => x.url.startsWith('/storage/'));
+  assert.deepStrictEqual(subidas.map((x) => x.url), Array(2).fill('/storage/v1/object/avatars/id-de-javi/id-de-javi-0.123.jpeg'));
+  assert.strictEqual(subidas[0].headers.authorization, 'Bearer token-de-javi');
+  assert.strictEqual(subidas[0].headers['x-upsert'], 'true');
+  assert.match(subidas[0].cuerpo, /name="cacheControl"/, 'el formulario llega entero');
+
+  recibidas.length = 0;
+  assert.strictEqual((await subir(formulario('<svg onload="alert(1)">', 'image/svg+xml'))).status, 415);
+  assert.strictEqual((await subir(formulario('<script>', 'image/jpeg'))).status, 415, 'dice que es JPEG y no lo es');
+  assert.strictEqual((await subir('{}', 'POST', { 'content-type': 'application/json' })).status, 415);
+  assert.strictEqual((await subir(Buffer.concat([JPEG, Buffer.alloc(3 * 1024 * 1024)]), 'POST', { 'content-type': 'image/jpeg' })).status, 413);
+  assert.ok(!recibidas.some((x) => x.url.startsWith('/storage/')));
+});
+
+test('por la ruta de las fotos no se llega a ninguna otra parte de Supabase', async () => {
+  const salto = (punto, barra) => Array(4).fill(punto).join(barra);
+  const rutas = [];
+  for (const punto of ['..', '%2e%2e', '%2E%2E', '.%2e', '%252e%252e', '%25252e%25252e', '%c0%ae%c0%ae']) {
+    for (const barra of ['/', '%2f', '%2F', '%5c', '\\', '%255c', '//']) {
+      rutas.push(rutas.length % 2
+        ? `/api/storage/object/avatars/${salto(punto, barra)}${barra}rest/v1/favoritos`
+        : `/api/storage/object/avatars/id-de-javi/${salto(punto, barra)}${barra}auth/v1/user.jpeg`);
+    }
+  }
+  rutas.push(
+    '/api/storage/object/avatars/id-de-otro/foto.jpeg', '/api/storage/object/avatars/ID-DE-JAVI/foto.jpeg',
+    '/api/storage/object/avatars/id-de-javi/sub/foto.jpeg', '/api/storage/object/avatars/id-de-javi/foto.svg',
+    '/api/storage/object/avatars/id-de-javi/foto.jpeg%00.html', '/api/storage/object/avatars/id-de-javi/',
+    '/api/storage/object/AVATARS/id-de-javi/foto.jpeg', '/api/storage/object/list/avatars',
+    '/api/storage/bucket/avatars', '/api/storage/object/sign/avatars/id-de-javi/foto.jpeg',
+  );
+  for (const ruta of rutas) {
+    for (const [method, tipo, cuerpo] of [['POST', 'image/jpeg', ''], ['PUT', 'image/jpeg', ''], ['DELETE', 'text/csv', 'a,b']]) {
+      const status = await peticionCruda(method, ruta, `Content-Type: ${tipo}\r\n`, cuerpo);
+      assert.ok([400, 403, 404, 429].includes(status), `${method} ${ruta} → ${status}`);
+      assert.notStrictEqual(status, 429, 'el límite de peticiones taparía la prueba');
+    }
+  }
+  for (const method of ['GET', 'DELETE', 'PATCH']) {
+    assert.strictEqual(await peticionCruda(method, '/api/storage/object/avatars/id-de-javi/foto.jpeg'), 403, method);
+  }
+  assert.deepStrictEqual(recibidas.filter((x) => !x.url.startsWith('/auth/v1/user') || x.method !== 'GET').map((x) => `${x.method} ${x.url}`), []);
 });
 
 test('una cookie de sesión falsa no se hace pasar por el usuario', async () => {
