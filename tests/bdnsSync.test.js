@@ -37,6 +37,87 @@ test('extraerFechaFin: plazos relativos o ambiguos no se convierten en fecha', (
   assert.strictEqual(extraerFechaFin(null), null);
 });
 
+test('extraerFechaFin: la fecha en la que EMPIEZA a contar un plazo no es la de cierre', () => {
+  for (const texto of [
+    '15 días hábiles a partir del 1 de octubre de 2027',
+    '20 días naturales desde el 10/01/2027',
+    'Un mes desde el 1 de octubre de 2027',
+    'Dos meses contados desde el día siguiente al 01/10/2027',
+    '10 dias habiles contados desde la publicación el 5 de marzo de 2027',
+    'Tres semanas desde el 1 de octubre de 2027',
+    'Al día siguiente del 1 de octubre de 2027',
+    'Desde el 1 de octubre de 2027',
+    'Inicio: 1 de octubre de 2027',
+    'A partir del 1/10/2027',
+    'Hasta 15 días después del 1 de octubre de 2027',
+  ]) assert.strictEqual(extraerFechaFin(texto), null, texto);
+});
+
+test('extraerFechaFin: «desde … hasta el FECHA» sí dice cuándo cierra', () => {
+  assert.strictEqual(extraerFechaFin('Desde el día siguiente a la publicación hasta el 30 de octubre de 2027'), '2027-10-30');
+  assert.strictEqual(extraerFechaFin('Desde la publicación hasta las 14:00 horas del día 30/10/2027'), '2027-10-30');
+  assert.strictEqual(extraerFechaFin('Hasta el día 30 de octubre de 2027 inclusive'), '2027-10-30');
+});
+
+const { syncBdns } = require('../src/services/bdnsSync.service');
+
+// La BDNS de mentira: una convocatoria buena y otra cuyo detalle no responde.
+async function conBdnsFalsa(accion, { roto = [] } = {}) {
+  const real = globalThis.fetch;
+  const pedidas = [];
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (!u.includes('infosubvenciones')) return real(url, init);
+    pedidas.push({ url: u, senal: init?.signal });
+    if (u.includes('/busqueda')) return Response.json({ totalPages: 1, content: ['1', '2'].map((numeroConvocatoria) => ({ numeroConvocatoria, nivel1: 'ESTADO' })) });
+    const num = new URL(u).searchParams.get('numConv');
+    if (roto.includes(num)) throw new Error('sin conexión');
+    return Response.json(detalleBase({ codigoBDNS: num, textFin: '31/12/2099' }));
+  };
+  try { return await accion(pedidas); } finally { globalThis.fetch = real; }
+}
+
+test('syncBdns: que falle el detalle de una convocatoria no tira las demás, y toda llamada tiene tope de tiempo', async () => {
+  const guardadas = [];
+  const sb = { from: () => ({ upsert: async (b) => { guardadas.push(b.codigo_bdns); return { error: null }; } }) };
+  await conBdnsFalsa(async (pedidas) => {
+    const r = await syncBdns(14, sb);
+    assert.deepStrictEqual(guardadas, ['2']);
+    assert.strictEqual(r.sinDetalle, 1);
+    assert.strictEqual(pedidas.length, 3);
+    assert.ok(pedidas.every((p) => p.senal instanceof AbortSignal));
+  }, { roto: ['1'] });
+});
+
+test('cron BDNS: si la base de datos no guarda, se avisa a Discord y no se responde «completada»', async () => {
+  const { supabaseHttp, discordFalso, arrancarApp } = require('./helpers/servidoresFalsos');
+  const sb = await supabaseHttp({ tablas: { becas: [] } });
+  const discord = await discordFalso();
+  const app = await arrancarApp({ SUPABASE_URL: sb.url, DISCORD_WEBHOOK_URL: discord.url, CRON_SECRET: 'secreto' });
+  const cron = async () => { const r = await fetch(`${app.base}/api/bdns/process_cron`, { headers: { authorization: 'Bearer secreto' } }); return { ...(await r.json()), http: r.status }; };
+  try {
+    await conBdnsFalsa(async (pedidas) => {
+      sb.fallos['POST /rest/v1/becas'] = [500, { message: 'proyecto en pausa' }];
+      const mal = await cron();
+      assert.strictEqual(mal.http, 500);
+      assert.strictEqual(mal.fallos, 2);
+      assert.strictEqual(discord.avisos.length, 1);
+      assert.match(JSON.stringify(discord.avisos[0]), /proyecto en pausa/);
+
+      // Tras una caída de hasta dos semanas se recupera lo que faltó.
+      const [, dia, mes, anio] = /fechaDesde=(\d\d)\/(\d\d)\/(\d{4})/.exec(pedidas[0].url);
+      const dias = Math.round((Date.now() - new Date(`${anio}-${mes}-${dia}T00:00:00`)) / 86400000);
+      assert.ok(dias >= 14 && dias <= 15, `mira ${dias} días atrás`);
+
+      sb.fallos = {};
+      const bien = await cron();
+      assert.strictEqual(bien.http, 200);
+      assert.strictEqual(bien.ok, 2);
+      assert.strictEqual(discord.avisos.length, 1);
+    });
+  } finally { [app, sb, discord].forEach((s) => s.cerrar()); }
+});
+
 test('regionDe: Estado es Nacional; ES61x es Andalucía; el resto se descarta', () => {
   assert.strictEqual(regionDe({ organo: { nivel1: 'ESTADO' }, regiones: [{ descripcion: 'ES - ESPAÑA ' }] }), 'Nacional');
   assert.strictEqual(regionDe({ organo: { nivel1: 'LOCAL', nivel2: 'GRANADA' }, regiones: [{ descripcion: 'ES614 - Granada' }] }), 'Andalucía');

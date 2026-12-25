@@ -10,6 +10,7 @@ const KEYWORD = 'beca';
 const PAGE_SIZE = 100;
 const MAX_PAGINAS_BUSQUEDA = 30; // salvaguarda: no pedir páginas indefinidamente
 const RETRASO_MS = 300;          // pausa entre peticiones para no abusar del API público
+const ESPERA_MAX_MS = 15000;     // si la BDNS no contesta, no quedarse colgado
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -80,7 +81,7 @@ async function buscarCandidatas(diasHaciaAtras) {
       `&fechaDesde=${formatFecha(desde)}&fechaHasta=${formatFecha(hoy)}` +
       `&pageSize=${PAGE_SIZE}&page=${page}`;
 
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: AbortSignal.timeout(ESPERA_MAX_MS) });
     if (!res.ok) throw new Error(`Búsqueda BDNS falló (página ${page}): HTTP ${res.status}`);
     const data = await res.json();
 
@@ -108,7 +109,7 @@ async function buscarCandidatas(diasHaciaAtras) {
 // =========================================================
 async function obtenerDetalle(numeroConvocatoria) {
   const url = `${BDNS_BASE}/convocatorias?numConv=${encodeURIComponent(numeroConvocatoria)}`;
-  const res = await fetch(url);
+  const res = await fetch(url, { signal: AbortSignal.timeout(ESPERA_MAX_MS) });
   if (!res.ok) return null;
   return res.json();
 }
@@ -174,9 +175,15 @@ function fechaValida(a, m, d) {
   return f.toISOString().slice(0, 10);
 }
 
+// Palabras que hacen de la fecha el punto de PARTIDA y no el cierre: «15 días
+// hábiles a partir del 1 de octubre», «Inicio: 1/10/2027».
+const FECHA_DE_PARTIDA = /\b(DIAS|SEMANAS?|MES|MESES|CONTAR|CONTAD[OA]S?|SIGUIENTES?|DESPUES|DESDE|A PARTIR|INICIO|COMIENZO|APERTURA|ABRE|PUBLICACION)\b/;
+
 function extraerFechaFin(texto) {
   const t = quitarAcentos(texto);
   if (!t) return null;
+  // Con «hasta», lo de antes puede hablar del inicio: solo cuenta lo que sigue.
+  if (FECHA_DE_PARTIDA.test(t.slice(t.lastIndexOf('HASTA') + 1))) return null;
   const encontradas = new Set();
   for (const m of t.matchAll(/\b(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})\b/g)) {
     const f = fechaValida(Number(m[3]), Number(m[2]), Number(m[1]));
@@ -238,8 +245,14 @@ async function syncBdns(diasHaciaAtras, supabase) {
   const candidatas = await buscarCandidatas(diasHaciaAtras);
 
   const becas = [];
+  let sinDetalle = 0;
   for (const c of candidatas) {
-    const detalle = await obtenerDetalle(c.numeroConvocatoria);
+    // Un detalle que no llega no tira el resto: mañana se vuelve a mirar.
+    const detalle = await obtenerDetalle(c.numeroConvocatoria).catch((err) => {
+      console.error(`[BDNS] Sin detalle de ${c.numeroConvocatoria}:`, err.message);
+      return null;
+    });
+    if (!detalle) sinDetalle++;
     const region = regionDe(detalle);
     const beca = region ? mapearABeca(detalle, region) : null;
     if (beca) becas.push(beca);
@@ -261,7 +274,7 @@ async function syncBdns(diasHaciaAtras, supabase) {
     }
   }
 
-  return { candidatas: candidatas.length, becasEncontradas: becas.length, ok, fallos, errores };
+  return { candidatas: candidatas.length, sinDetalle, becasEncontradas: becas.length, ok, fallos, errores };
 }
 
 module.exports = { syncBdns, regionDe, extraerFechaFin, mapearABeca };
