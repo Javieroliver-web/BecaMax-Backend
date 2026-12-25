@@ -76,10 +76,6 @@ const postNews = async (req, res) => {
     const { content, expiration } = req.body;
     const token = req.cookies?.['sb-access-token'];
 
-    if (!content) {
-      return res.status(400).json({ status: 'error', message: 'El contenido de la noticia es obligatorio.' });
-    }
-
     if (!token) {
       return res.status(401).json({ status: 'error', message: 'Acceso denegado: Token no proporcionado' });
     }
@@ -101,6 +97,10 @@ const postNews = async (req, res) => {
 
     if (dbError || !perfil || perfil.rol !== 'admin') {
       return res.status(403).json({ status: 'error', message: 'Prohibido: No eres administrador.' });
+    }
+
+    if (typeof content !== 'string' || !content.trim()) {
+      return res.status(400).json({ status: 'error', message: 'El contenido de la noticia es obligatorio.' });
     }
 
     // 3. Calcular Expiración

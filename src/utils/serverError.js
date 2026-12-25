@@ -1,4 +1,6 @@
-const { notifyDiscord } = require('./discordAlert');
+const { avisarCadaTanto } = require('./discordAlert');
+
+const MINUTOS_SIN_REPETIR = 10;
 
 // Respuesta 500 que NO filtra detalles internos al navegador.
 //
@@ -10,7 +12,9 @@ const { notifyDiscord } = require('./discordAlert');
 async function serverError(res, err, contexto) {
   console.error(`[${contexto}]`, err);
   try {
-    await notifyDiscord(`API: error en ${contexto}`, { error: err });
+    // El mismo fallo se avisa una vez cada 10 minutos: con la base de datos
+    // caída, o alguien insistiendo, cada petición llenaba el canal.
+    await avisarCadaTanto(`${contexto}|${err?.message}`, MINUTOS_SIN_REPETIR, `API: error en ${contexto}`, { error: err });
   } catch {
     // avisar es best-effort: nunca debe tapar la respuesta al usuario
   }

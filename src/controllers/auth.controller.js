@@ -29,10 +29,19 @@ async function revokeIfBlocked(session, user) {
   return false;
 }
 
+// Sin esto, una petición vacía o con otra cosa donde va el correo llegaba a
+// supabase-js, que lanza, y acababa en un error 500.
+function faltanDatos(res, ...valores) {
+  if (valores.every((v) => typeof v === 'string' && v.length > 0)) return false;
+  res.status(400).json({ status: 'error', message: 'Faltan datos en el formulario.' });
+  return true;
+}
+
 // ── Registro ───────────────────────────────────────────────────
 async function register(req, res) {
   try {
     const { nombre, email, password, captchaToken } = req.body;
+    if (faltanDatos(res, email, password)) return;
     const anon = getSupabaseAnon();
     const { error } = await anon.auth.signUp({
       email,
@@ -50,6 +59,7 @@ async function register(req, res) {
 async function resendConfirmation(req, res) {
   try {
     const { email, captchaToken } = req.body;
+    if (faltanDatos(res, email)) return;
     const anon = getSupabaseAnon();
     const { error } = await anon.auth.resend({ type: 'signup', email, options: { captchaToken } });
     if (error) return res.status(400).json({ status: 'error', message: error.message });
@@ -63,6 +73,7 @@ async function resendConfirmation(req, res) {
 async function login(req, res) {
   try {
     const { email, password, captchaToken } = req.body;
+    if (faltanDatos(res, email, password)) return;
     const anon = getSupabaseAnon();
     const { data, error } = await withTimeout(
       anon.auth.signInWithPassword({ email, password, options: { captchaToken } }), 8000, 'auth.signInWithPassword()'
@@ -87,6 +98,7 @@ async function login(req, res) {
 async function forgotPassword(req, res) {
   try {
     const { email, captchaToken } = req.body;
+    if (faltanDatos(res, email)) return;
     const anon = getSupabaseAnon();
     const { error } = await anon.auth.resetPasswordForEmail(email, { captchaToken });
     if (error) return res.status(400).json({ status: 'error', message: error.message });

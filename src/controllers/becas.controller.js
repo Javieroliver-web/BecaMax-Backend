@@ -1,6 +1,26 @@
 const { serverError } = require('../utils/serverError');
 const supabase = require('../config/supabase');
 const BECAS_ESTATICAS = require('../data/becas');
+const { avisarCadaTanto } = require('../utils/discordAlert');
+const { diasRestantes, normalizarFiltros, aplicarFiltros } = require('../utils/filtrosBecas');
+
+const HORAS_ENTRE_AVISOS = 12;
+
+// Todas las becas, o la lista de reserva (20 de ejemplo, con plazos de 2026) si
+// la base de datos no responde o está vacía. La web sigue en pie, pero el
+// equipo tiene que enterarse: hasta diciembre de 2026 solo se veía en los logs.
+async function cargarBecas() {
+    const { data, error } = await supabase.from('becas').select('*');
+    if (!error && data && data.length > 0) return { becas: data, fuente: 'supabase' };
+
+    console.warn('Supabase sin datos de becas, usando fallback estático:', error?.message);
+    await avisarCadaTanto('becas-lista-de-reserva', HORAS_ENTRE_AVISOS * 60,
+        'La web está enseñando la lista de reserva: la base de datos no da becas', {
+            error: error?.message || 'La tabla becas está vacía.',
+            fields: { 'Qué mirar': 'En el panel de Supabase, si el proyecto está en pausa. Tampoco funcionan el inicio de sesión, los favoritos ni las alertas.' },
+        });
+    return { becas: BECAS_ESTATICAS, fuente: 'estatico' };
+}
 
 // ============================================================
 //  GET /api/becas
@@ -12,62 +32,21 @@ const BECAS_ESTATICAS = require('../data/becas');
 //    - page, limit                → paginación (default: 1, 50)
 // ============================================================
 
-function diasRestantes(deadline) {
-    const hoy = new Date();
-    hoy.setHours(0, 0, 0, 0);
-    const fin = new Date(deadline);
-    return Math.ceil((fin - hoy) / 86400000);
-}
-
-function urgencia(dias) {
-    if (dias < 0) return 'cerrada';
-    if (dias <= 7) return 'urgente';
-    if (dias <= 30) return 'proximo';
-    return 'disponible';
-}
-
-function aplicarFiltros(becas, { busqueda, tipo, region, area, importeMin, importeMax, plazo, edad, renta }) {
-    return becas.filter(b => {
-        const dias = diasRestantes(b.deadline);
-        const u = urgencia(dias);
-
-        if (tipo && b.tipo !== tipo) return false;
-        if (region && b.region !== region && b.region !== 'Nacional') return false;
-        if (area && b.area !== area && b.area !== 'Cualquier área') return false;
-        if (importeMin !== null && b.importe && b.importe.max < importeMin) return false;
-        if (importeMax !== null && b.importe && b.importe.min > importeMax) return false;
-        // Solo excluye cuando la beca SI tiene un umbral conocido y el
-        // usuario lo incumple -- si la beca no tiene edad_min/edad_max/
-        // renta_max (la mayoria, son datos escasos), no se oculta por esto.
-        if (edad !== null && b.edad_min != null && edad < Number(b.edad_min)) return false;
-        if (edad !== null && b.edad_max != null && edad > Number(b.edad_max)) return false;
-        if (renta !== null && b.renta_max != null && renta > Number(b.renta_max)) return false;
-
-        if (plazo === 'urgente' && u !== 'urgente') return false;
-        if (plazo === 'proximo' && u !== 'proximo') return false;
-        if (plazo === 'disponible' && u !== 'disponible') return false;
-        if (plazo === 'abiertas' && u === 'cerrada') return false;
-
-        if (busqueda) {
-            const q = busqueda.toLowerCase();
-            return (
-                b.nombre.toLowerCase().includes(q) ||
-                b.entidad.toLowerCase().includes(q) ||
-                (b.etiquetas && b.etiquetas.some(e => e.toLowerCase().includes(q)))
-            );
-        }
-        return true;
-    });
-}
-
 function aplicarOrden(becas, orden) {
+    // Las abiertas siempre delante: si no, al pasar del límite de la página las
+    // cerradas más viejas dejaban fuera a las que se pueden pedir.
+    const dias = new Map(becas.map(b => [b, diasRestantes(b.deadline)]));
     return [...becas].sort((a, b) => {
+        const cerradaA = dias.get(a) < 0;
+        const cerradaB = dias.get(b) < 0;
+        if (cerradaA !== cerradaB) return cerradaA ? 1 : -1;
         switch (orden) {
             case 'importe_desc': return (b.importe?.max ?? 0) - (a.importe?.max ?? 0);
             case 'importe_asc':  return (a.importe?.min ?? 0) - (b.importe?.min ?? 0);
             case 'nombre':       return a.nombre.localeCompare(b.nombre, 'es');
             case 'deadline':
-            default:             return new Date(a.deadline) - new Date(b.deadline);
+            // Entre las cerradas, primero la que cerró hace menos.
+            default:             return (new Date(a.deadline) - new Date(b.deadline)) * (cerradaA ? -1 : 1);
         }
     });
 }
@@ -75,43 +54,17 @@ function aplicarOrden(becas, orden) {
 const getBecas = async (req, res) => {
     try {
         // 1. Parsear parámetros de query
-        const {
-            busqueda = '',
-            tipo = '',
-            region = '',
-            area = '',
-            plazo = '',
-            orden = 'deadline',
-            page = 1,
-            limit = 50
-        } = req.query;
-
-        const importeMin = req.query.importeMin ? Number(req.query.importeMin) : null;
-        const importeMax = req.query.importeMax ? Number(req.query.importeMax) : null;
-        const edad       = req.query.edad  ? Number(req.query.edad)  : null;
-        const renta      = req.query.renta ? Number(req.query.renta) : null;
+        const filtros = normalizarFiltros(req.query);
+        const { orden = 'deadline', page = 1, limit = 50 } = req.query;
         // `|| 1` / `|| 50`: con ?page=abc parseInt da NaN, y Math.max(1, NaN)
         // también es NaN -- la respuesta salía vacía en vez de usar el defecto.
         const pageNum    = Math.max(1, parseInt(page) || 1);
         const limitNum   = Math.min(100, Math.max(1, parseInt(limit) || 50));
 
         // 2. Intentar cargar desde Supabase; fallback a datos estáticos
-        let todasLasBecas = [];
-        const { data: dbBecas, error: dbError } = await supabase
-            .from('becas')
-            .select('*');
-
-        if (dbError || !dbBecas || dbBecas.length === 0) {
-            console.warn('Supabase sin datos de becas, usando fallback estático:', dbError?.message);
-            todasLasBecas = BECAS_ESTATICAS;
-        } else {
-            // La tabla real ya guarda `importe` como JSONB {min,max} (o null
-            // para becas de la BDNS sin cuantía por beneficiario verificable)
-            todasLasBecas = dbBecas;
-        }
+        const { becas: todasLasBecas, fuente } = await cargarBecas();
 
         // 3. Aplicar filtros
-        const filtros = { busqueda, tipo, region, area, importeMin, importeMax, plazo, edad, renta };
         const filtradas = aplicarFiltros(todasLasBecas, filtros);
 
         // 4. Aplicar ordenación
@@ -131,7 +84,7 @@ const getBecas = async (req, res) => {
                 page:  pageNum,
                 limit: limitNum,
                 pages: Math.ceil(total / limitNum),
-                fuente: dbError ? 'estatico' : 'supabase'
+                fuente
             }
         });
 
@@ -150,16 +103,15 @@ const getBecaById = async (req, res) => {
     try {
         const { id } = req.params;
 
-        // Intentar Supabase primero
-        const { data: dbBecas } = await supabase.from('becas').select('*');
-        let fuente = BECAS_ESTATICAS;
-        if (dbBecas && dbBecas.length > 0) {
-            fuente = dbBecas;
-        }
-        
-        // Buscar por id numérico o UUID
-        const beca = fuente.find(b => String(b.id) === String(id));
+        const { becas, fuente } = await cargarBecas();
 
+        // Buscar por id numérico o UUID
+        const beca = becas.find(b => String(b.id) === String(id));
+
+        if (!beca && fuente === 'estatico') {
+            // Puede existir en la base de datos que ahora no responde.
+            return res.status(503).json({ status: 'error', message: 'Ahora mismo no podemos consultar esta beca. Prueba dentro de un rato.' });
+        }
         if (!beca) {
             return res.status(404).json({ status: 'error', message: 'Beca no encontrada' });
         }

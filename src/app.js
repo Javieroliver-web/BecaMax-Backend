@@ -56,6 +56,9 @@ app.use(limiter);
 
 app.use(cookieParser());
 app.use(express.json());
+// Express 5 deja req.body sin definir si la petición no trae cuerpo, y todo lo
+// que hace `const { x } = req.body` acababa en un error 500 con su aviso.
+app.use((req, res, next) => { req.body ??= {}; next(); });
 
 // Routes
 const becasRoutes     = require('./routes/becas.routes');
@@ -98,7 +101,7 @@ app.use((req, res) => {
 // Errores no controlados en cualquier ruta (Express 5 también recoge aquí los
 // rechazos de funciones async). Sin esto, Express respondía su página HTML de
 // error y el fallo solo quedaba en los logs de Vercel, que nadie mira.
-const { notifyDiscord } = require('./utils/discordAlert');
+const { avisarCadaTanto } = require('./utils/discordAlert');
 // eslint-disable-next-line no-unused-vars
 app.use(async (err, req, res, next) => {
   const status = err.status || err.statusCode || 500;
@@ -106,7 +109,8 @@ app.use(async (err, req, res, next) => {
   // se responden, pero no se avisa, o cualquiera podría llenar el canal.
   if (status >= 500) {
     console.error('[Error no controlado]', req.method, req.path, err);
-    await notifyDiscord(`API: error no controlado en ${req.method} ${req.path}`, { error: err });
+    // La clave no lleva la ruta: la elige quien hace la petición.
+    await avisarCadaTanto(`no-controlado|${err.message}`, 10, `API: error no controlado en ${req.method} ${req.path}`, { error: err });
   }
   if (res.headersSent) return;
   res.status(status).json({ status: 'error', message: status >= 500 ? 'Error interno del servidor' : 'Petición no válida' });
