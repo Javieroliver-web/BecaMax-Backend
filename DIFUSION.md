@@ -84,7 +84,7 @@ Todos los **lunes a las 09:00 UTC** (`/api/boletin/process_cron`) se manda a los
 ## Pasos manuales
 
 1. **Dominio propio verificado en Resend.** Sin él, Resend solo deja enviar a la dirección de tu propia cuenta. Añade los registros DNS que pide Resend y pon `BOLETIN_FROM` con una dirección de ese dominio.
-   - ⚠ Las alertas usan `alertas@becamax.es`, que tampoco está verificado: con el dominio se arreglan las dos cosas.
+   - ⚠ Las alertas de cada usuario tampoco salen hasta entonces: su remitente por defecto es `alertas@becamax.es`, de un dominio que no existe. Con el dominio verificado, pon `ALERTAS_FROM` (por ejemplo `BecaMax Alertas <alertas@tudominio.es>`). Mientras tanto, cada envío rechazado se avisa a Discord y queda apuntado en el panel (`ALERTAS_FALLIDAS`), y la beca se reintenta al día siguiente.
 2. **Supabase:** ejecuta `supabase/boletin_setup.sql`. La última consulta debe devolver `true` en las tres columnas.
 3. **Vercel:** añade `BOLETIN_FROM` y, si quieres, `HCAPTCHA_SECRET`.
 4. **Frontend** (repositorio `BecaMax-Frontend`, rama `feat/boletin-alta`):

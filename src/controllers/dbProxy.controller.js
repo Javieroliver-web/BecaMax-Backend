@@ -12,6 +12,11 @@
 //   lectura: GET/HEAD permitidos (RLS decide qué filas ve cada uno).
 //   escribe: método → campos que se pueden enviar ([] = sin cuerpo).
 //   valores: campo → valores admitidos, cuando la web solo envía uno fijo.
+//   valida:  campo → función que dice si el valor tiene la forma que manda la web.
+const { filtrosGuardables } = require('../utils/filtrosBecas');
+
+const nombreValido = (v) => typeof v === 'string' && v.trim().length > 0 && v.length <= 100;
+
 const PERMISOS = {
   perfiles: {
     lectura: true,
@@ -28,6 +33,8 @@ const PERMISOS = {
   filtros_guardados: {
     lectura: true,
     escribe: { POST: ['user_id', 'nombre', 'filtros', 'activo'], PATCH: ['activo', 'nombre'], DELETE: [] },
+    // El cron de alertas lee esto cada día: aquí no entra nada que no entienda.
+    valida: { nombre: nombreValido, filtros: filtrosGuardables, activo: (v) => typeof v === 'boolean' },
   },
   notificaciones: {
     lectura: true,
@@ -86,6 +93,7 @@ function motivoDeRechazo(recurso, method, query, body) {
     for (const [campo, valor] of Object.entries(fila)) {
       if (!campos.includes(campo)) return 'Campo no permitido';
       if (valores[campo] && !valores[campo].includes(valor)) return 'Valor no permitido';
+      if (permiso.valida?.[campo] && !permiso.valida[campo](valor)) return 'Valor no permitido';
     }
   }
   return null;

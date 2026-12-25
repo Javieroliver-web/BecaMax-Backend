@@ -1,8 +1,15 @@
-const { serverError } = require('../utils/serverError');
-const { Resend } = require('resend');
 const { createClient } = require('@supabase/supabase-js');
-const BECAS_ESTATICAS = require('../data/becas');
 const { notifyDiscord } = require('../utils/discordAlert');
+const { crearCorreo } = require('../services/boletin/correo');
+const { hoyEnEspana, diasRestantes, normalizarFiltros, aplicarFiltros } = require('../utils/filtrosBecas');
+
+const TABLA_AVISOS = 'alertas_avisos';   // supabase/alertas_avisos_setup.sql
+const MAX_BECAS_POR_CORREO = 8;          // las que no quepan salen al día siguiente
+const PAUSA_MS = 600;                    // Resend admite unas 2 peticiones por segundo
+
+// Tiene que ser de un dominio VERIFICADO en Resend. Mientras no haya uno,
+// Resend rechaza cada envío y el cron lo avisa a Discord.
+const REMITENTE_POR_DEFECTO = 'BecaMax Alertas <alertas@becamax.es>';
 
 const initSupabaseAdmin = () => {
     return createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY, {
@@ -32,46 +39,11 @@ function safeUrl(url) {
     return '#';
 }
 
-function diasRestantes(deadline) {
-    const hoy = new Date(); hoy.setHours(0,0,0,0);
-    const fin = new Date(deadline);
-    return Math.ceil((fin - hoy) / 86400000);
-}
-
-function aplicarFiltros(becas, filtros) {
-    const { busqueda, tipo, region, area, importeMin, importeMax, plazo } = filtros;
-    return becas.filter(b => {
-        const dias = diasRestantes(b.deadline);
-        let u = 'disponible';
-        if (dias < 0) u = 'cerrada';
-        else if (dias <= 7) u = 'urgente';
-        else if (dias <= 30) u = 'proximo';
-
-        if (dias < 0) return false;
-        if (tipo   && b.tipo !== tipo) return false;
-        if (region && b.region !== region && b.region !== 'Nacional') return false;
-        if (area   && b.area !== area   && b.area   !== 'Cualquier área') return false;
-        if (importeMin !== null && b.importe && b.importe.max < importeMin) return false;
-        if (importeMax !== null && b.importe && b.importe.min > importeMax) return false;
-        if (plazo === 'urgente' && u !== 'urgente') return false;
-        if (plazo === 'proximo' && u !== 'proximo') return false;
-        if (busqueda) {
-            const q = busqueda.toLowerCase();
-            return (
-                b.nombre.toLowerCase().includes(q) ||
-                b.entidad.toLowerCase().includes(q) ||
-                (b.etiquetas && b.etiquetas.some(e => e.toLowerCase().includes(q)))
-            );
-        }
-        return true;
-    });
-}
-
 function buildEmailHTML(alerta, becasMatch) {
     const frontendUrl = process.env.FRONTEND_URL || 'https://becamax.vercel.app';
 
     const urgencyBadge = (dias) => {
-        if (dias <= 7)  return `<span style="background:#ef4444;color:#fff;padding:3px 8px;border-radius:4px;font-size:11px;font-weight:700;">${dias}d restantes</span>`;
+        if (dias <= 7)  return `<span style="background:#ef4444;color:#fff;padding:3px 8px;border-radius:4px;font-size:11px;font-weight:700;">${dias === 0 ? 'Último día' : `${dias}d restantes`}</span>`;
         if (dias <= 30) return `<span style="background:#f59e0b;color:#fff;padding:3px 8px;border-radius:4px;font-size:11px;font-weight:700;">${dias}d restantes</span>`;
         return `<span style="background:#10b981;color:#fff;padding:3px 8px;border-radius:4px;font-size:11px;font-weight:700;">${dias}d restantes</span>`;
     };
@@ -83,7 +55,7 @@ function buildEmailHTML(alerta, becasMatch) {
                 ? `${b.importe.max.toLocaleString('es-ES')} \u20ac`
                 : `${b.importe.min.toLocaleString('es-ES')} \u2013 ${b.importe.max.toLocaleString('es-ES')} \u20ac`)
             : 'Consultar';
-        const fechaStr = new Date(b.deadline).toLocaleDateString('es-ES', { day: '2-digit', month: 'long', year: 'numeric' });
+        const fechaStr = new Date(b.deadline).toLocaleDateString('es-ES', { day: '2-digit', month: 'long', year: 'numeric', timeZone: 'UTC' });
 
         return `
         <div style="background:#1a1a2e;border:1px solid #2d2d4e;border-radius:12px;padding:20px;margin-bottom:16px;">
@@ -160,6 +132,115 @@ function buildEmailHTML(alerta, becasMatch) {
 </body></html>`;
 }
 
+// ------------------------------------------------------------ envío
+
+const plural = (n, uno, varios) => (n === 1 ? uno : varios);
+
+function comprobar({ data, error }, que) {
+    if (error) throw new Error(`${que}: ${error.message}`);
+    return data;
+}
+
+// Nueva para esta persona: publicada en BecaMax después de crear la alerta
+// (las que ya estaban las vio en el buscador al guardarla).
+function esNueva(beca, alerta) {
+    if (!beca.created_at || !alerta.created_at) return true;
+    return new Date(beca.created_at) > new Date(alerta.created_at);
+}
+
+// Devuelve true si ha salido un correo. Lanza si algo falla.
+async function procesarAlerta(alerta, { supabase, correo, becas, emailDe, envios, ahora }) {
+    let candidatas = aplicarFiltros(becas, normalizarFiltros(alerta.filtros), ahora)
+        .filter(b => diasRestantes(b.deadline, ahora) >= 0 && esNueva(b, alerta));
+    if (candidatas.length === 0) return false;
+
+    const yaAvisadas = new Set(comprobar(await supabase.from(TABLA_AVISOS).select('beca_id')
+        .eq('user_id', alerta.user_id).in('beca_id', candidatas.map(b => b.id)), 'leer avisos anteriores')
+        .map(f => String(f.beca_id)));
+    candidatas = candidatas.filter(b => !yaAvisadas.has(String(b.id)))
+        .sort((a, b) => diasRestantes(a.deadline, ahora) - diasRestantes(b.deadline, ahora))
+        .slice(0, MAX_BECAS_POR_CORREO);
+    if (candidatas.length === 0) return false;
+
+    const destEmail = await emailDe(alerta.user_id);
+
+    // Se reserva ANTES de enviar: si el cron se dispara dos veces a la vez, la
+    // segunda no consigue la fila y no repite el correo.
+    const reservadas = new Set(comprobar(await supabase.from(TABLA_AVISOS)
+        .upsert(candidatas.map(b => ({ user_id: alerta.user_id, beca_id: b.id })), { onConflict: 'user_id,beca_id', ignoreDuplicates: true })
+        .select('beca_id'), 'reservar avisos').map(f => String(f.beca_id)));
+    const nuevas = candidatas.filter(b => reservadas.has(String(b.id)));
+    if (nuevas.length === 0) return false;
+
+    // Entre un correo y el siguiente. No hace falta antes del primero.
+    if (envios.hechos++ > 0) await new Promise(r => setTimeout(r, PAUSA_MS));
+
+    const n = nuevas.length;
+    const nombre = String(alerta.nombre || 'Mi alerta').replace(/\s+/g, ' ').slice(0, 100);
+    try {
+        await correo.enviar({
+            to: destEmail,
+            subject: `\uD83C\uDFAF ${n} ${plural(n, 'beca nueva', 'becas nuevas')} para tu alerta "${nombre}"`,
+            html: buildEmailHTML({ ...alerta, nombre }, nuevas)
+        });
+    } catch (err) {
+        // No ha salido: se suelta la reserva para reintentarlo mañana.
+        const { error } = await supabase.from(TABLA_AVISOS).delete()
+            .eq('user_id', alerta.user_id).in('beca_id', nuevas.map(b => b.id));
+        if (error) console.error('[Cron] No se pudo soltar la reserva de la alerta', alerta.id, error.message);
+        throw err;
+    }
+
+    // La notificación de la web, solo si el correo ha salido. Si falla no se
+    // reintenta: repetiría el correo.
+    const { error } = await supabase.from('notificaciones').insert({
+        user_id: alerta.user_id,
+        titulo: `Nuevas becas: ${nombre}`,
+        texto: `${plural(n, 'Se ha encontrado 1 beca nueva', `Se han encontrado ${n} becas nuevas`)} para ti.`,
+        url_destino: 'dashboard.html'
+    });
+    if (error) console.error('[Cron] Correo enviado pero sin notificación en la web, alerta', alerta.id, error.message);
+    return true;
+}
+
+async function enviarAlertas(supabase, correo, { ahora = new Date() } = {}) {
+    const resumen = { emailsEnviados: 0, fallidos: 0, errores: [] };
+
+    // Si la base de datos no responde, se para aquí: la lista de reserva no
+    // tiene becas nuevas que anunciar.
+    const becas = comprobar(await supabase.from('becas').select('*').gte('deadline', hoyEnEspana(ahora)), 'leer becas');
+    if (becas.length === 0) return resumen;
+    const alertas = comprobar(await supabase.from('filtros_guardados').select('*').eq('activo', true), 'leer alertas');
+    if (alertas.length === 0) return resumen;
+
+    const { error: sinTabla } = await supabase.from(TABLA_AVISOS).select('beca_id').limit(1);
+    if (sinTabla) throw new Error(`leer ${TABLA_AVISOS} (¿falta ejecutar supabase/alertas_avisos_setup.sql?): ${sinTabla.message}`);
+
+    const envios = { hechos: 0 };
+    const emails = new Map();
+    const emailDe = async (id) => {
+        if (!emails.has(id)) {
+            const { data, error } = await supabase.auth.admin.getUserById(id);
+            if (error || !data?.user?.email) throw new Error(`usuario sin correo: ${error?.message || 'no tiene'}`);
+            emails.set(id, data.user.email);
+        }
+        return emails.get(id);
+    };
+
+    for (const alerta of alertas) {
+        // Todo dentro del try: una alerta estropeada no para las de los demás.
+        try {
+            if (await procesarAlerta(alerta, { supabase, correo, becas, emailDe, envios, ahora })) resumen.emailsEnviados++;
+        } catch (err) {
+            // Sin el correo de la persona: ni en los registros ni en Discord.
+            console.error('[Cron] Fallo en la alerta', alerta.id, err.message);
+            resumen.fallidos++;
+            resumen.errores.push({ alerta: alerta.id, error: err.message });
+        }
+    }
+    return resumen;
+}
+
 const sendAlertsCron = async (req, res) => {
     try {
         const authHeader = req.headers.authorization;
@@ -182,97 +263,31 @@ const sendAlertsCron = async (req, res) => {
             return res.status(401).json({ status: 'error', message: 'Cron Secret inválido o ausente' });
         }
 
-        const resendApiKey = process.env.RESEND_API_KEY;
-        if (!resendApiKey) {
+        const correo = crearCorreo(process.env, process.env.ALERTAS_FROM || REMITENTE_POR_DEFECTO);
+        if (!correo) {
             await notifyDiscord('Cron de alertas: RESEND_API_KEY no está definida, no se envían alertas');
             return res.status(500).json({ status: 'error', message: 'RESEND_API_KEY no está definida.' });
         }
-        const resend = new Resend(resendApiKey);
         const supabase = initSupabaseAdmin();
+        const resumen = await enviarAlertas(supabase, correo);
 
-        // 1. Obtener becas
-        let dataBecas = [];
-        const { data: bData, error: bError } = await supabase.from('becas').select('*');
-        if (bError || !bData || bData.length === 0) {
-            console.log('[Cron] Sin becas en BD. Usando fallback estático.');
-            dataBecas = BECAS_ESTATICAS;
-        } else {
-            dataBecas = bData;
+        // Lo que no ha salido se avisa y se apunta en el registro del panel,
+        // con el recuento y los errores (sin las direcciones de los usuarios).
+        if (resumen.fallidos > 0) {
+            const distintos = [...new Set(resumen.errores.map(e => e.error))];
+            const titulo = `Cron de alertas: ${resumen.fallidos} de ${resumen.fallidos + resumen.emailsEnviados} no se han podido enviar`;
+            await notifyDiscord(titulo, { error: distintos[0], fields: { 'Errores distintos': distintos.join('\n') } });
+            const { error } = await supabase.from('system_logs')
+                .insert([{ action: 'ALERTAS_FALLIDAS', details: `${titulo}. ${distintos.join(' | ')}`.slice(0, 1000) }]);
+            if (error) console.error('[Cron] No se pudo apuntar el fallo en system_logs:', error.message);
         }
 
-        // 2. Obtener alertas activas
-        const { data: alertas, error: alertaErr } = await supabase
-            .from('filtros_guardados')
-            .select('*')
-            .eq('activo', true);
-
-        if (alertaErr) throw alertaErr;
-        if (!alertas || alertas.length === 0) {
-            return res.json({ status: 'success', message: 'Sin alertas activas.' });
-        }
-
-        // 3. Obtener emails de usuarios
-        const userIds = [...new Set(alertas.map(a => a.user_id))];
-        const correosMapa = {};
-        for (const uid of userIds) {
-            const { data: { user } } = await supabase.auth.admin.getUserById(uid);
-            if (user?.email) correosMapa[uid] = user.email;
-        }
-
-        let emailsEnviados = 0;
-        const resumenLogs = [];
-
-        // 4. Procesar cada alerta
-        for (const alerta of alertas) {
-            const destEmail = correosMapa[alerta.user_id];
-            if (!destEmail) continue;
-
-            const becasMatch = aplicarFiltros(dataBecas, alerta.filtros)
-                .sort((a, b) => diasRestantes(a.deadline) - diasRestantes(b.deadline))
-                .slice(0, 8);
-
-            if (becasMatch.length > 0) {
-                try {
-                    await resend.emails.send({
-                        from: 'BecaMax Alertas <alertas@becamax.es>',
-                        to: destEmail,
-                        subject: `\uD83C\uDFAF ${becasMatch.length} beca${becasMatch.length !== 1 ? 's' : ''} nueva${becasMatch.length !== 1 ? 's' : ''} para tu alerta "${alerta.nombre}"`,
-                        html: buildEmailHTML(alerta, becasMatch)
-                    });
-                    
-                    // Insertar también notificación in-app en Supabase
-                    await supabase.from('notificaciones').insert({
-                        user_id: alerta.user_id,
-                        titulo: `Nuevas becas: ${alerta.nombre}`,
-                        texto: `Se han encontrado ${becasMatch.length} beca${becasMatch.length !== 1 ? 's' : ''} nueva${becasMatch.length !== 1 ? 's' : ''} para ti.`,
-                        url_destino: 'dashboard.html'
-                    });
-
-                    resumenLogs.push({ email: destEmail, alerta: alerta.nombre, matches: becasMatch.length, status: 'enviado' });
-                    emailsEnviados++;
-                } catch (emailErr) {
-                    console.error('[Cron] Fallo al enviar a:', destEmail, emailErr.message);
-                    resumenLogs.push({ email: destEmail, alerta: alerta.nombre, status: 'error', error: emailErr.message });
-                }
-            }
-        }
-
-        // Emails que Resend rechazó: se avisa con el recuento y el primer error
-        // (sin las direcciones de los usuarios, que no deben acabar en Discord).
-        const fallidos = resumenLogs.filter(r => r.status === 'error');
-        if (fallidos.length > 0) {
-            await notifyDiscord(`Cron de alertas: ${fallidos.length} de ${fallidos.length + emailsEnviados} emails no se han podido enviar`, {
-                error: fallidos[0].error,
-                fields: { 'Errores distintos': [...new Set(fallidos.map(f => f.error))].join('\n') }
-            });
-        }
-
-        res.status(200).json({ status: 'success', message: 'Cron finalizado', emailsEnviados, resumenLogs });
+        res.status(200).json({ status: resumen.fallidos ? 'con_errores' : 'success', message: 'Cron finalizado', ...resumen });
 
     } catch (error) {
         console.error('[Cron] Error total:', error);
         await notifyDiscord('Cron de alertas: ha fallado entero, no se ha enviado ninguna alerta', { error });
-        return serverError(res, error, 'alerts.sendAlertsCron');
+        res.status(500).json({ status: 'error', message: 'Error interno del servidor' });
     }
 };
 

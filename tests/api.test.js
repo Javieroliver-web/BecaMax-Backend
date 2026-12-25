@@ -290,6 +290,27 @@ test('las operaciones de la web siguen pasando', async () => {
   assert.strictEqual(recibidas.length, operaciones.length);
 });
 
+test('una alerta solo se guarda con filtros de los que manda la web', async () => {
+  respuestaFalsa = { status: 201, body: '', headers: {} };
+  const guardar = (campos, method = 'POST', ruta = '/api/db/filtros_guardados') => fetch(`${base}${ruta}`, {
+    method, headers: ESCRITURA, body: JSON.stringify(method === 'POST' ? [{ user_id: 'id-de-javi', nombre: 'FP', filtros: {}, activo: true, ...campos }] : campos),
+  });
+  const malas = [
+    { filtros: { busqueda: 5 } }, { filtros: null }, { filtros: [] }, { filtros: 'x' }, { filtros: { otra: 1 } },
+    { filtros: { importeMin: '100' } }, { filtros: { busqueda: 'x'.repeat(201) } }, { filtros: { tipo: { a: 1 } } },
+    { nombre: 5 }, { nombre: '' }, { nombre: 'x'.repeat(101) }, { activo: 'si' },
+  ];
+  for (const campos of malas) assert.strictEqual((await guardar(campos)).status, 403, JSON.stringify(campos).slice(0, 60));
+  assert.strictEqual((await guardar({ nombre: ['a'] }, 'PATCH', '/api/db/filtros_guardados?id=eq.3')).status, 403);
+  assert.strictEqual(recibidas.length, 0, 'nada debe llegar a la base de datos');
+
+  // Lo que manda de verdad js/app.js (filtrosActivos) y la ficha de una beca.
+  for (const filtros of [
+    { busqueda: 'música', tipo: 'fp', region: 'Andalucía', area: '', importeMin: 100, importeMax: null, plazo: 'abiertas', edad: 19, renta: null },
+    { tipo: '', region: '', area: '', importeMin: null, importeMax: null, plazo: '', busqueda: '' },
+  ]) assert.strictEqual((await guardar({ filtros })).status, 201);
+});
+
 test('una cookie de sesión falsa no se hace pasar por el usuario', async () => {
   const r = await fetch(`${base}/api/db/perfiles?select=*`, {
     headers: { cookie: 'sb-access-token=token-inventado' },

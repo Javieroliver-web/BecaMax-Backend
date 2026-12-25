@@ -6,10 +6,12 @@
 // boletín se queda apagado hasta que esté configurado.
 const { Resend } = require('resend');
 
-function crearCorreo(env = process.env) {
-  if (!env.RESEND_API_KEY || !env.BOLETIN_FROM) return null;
+// Las alertas usan este mismo envío con su propio remitente (ALERTAS_FROM).
+// Resend no lanza cuando rechaza un correo: devuelve { error }. Aquí se
+// convierte en excepción para que nadie lo dé por enviado.
+function crearCorreo(env = process.env, from = env.BOLETIN_FROM) {
+  if (!env.RESEND_API_KEY || !from) return null;
   const resend = new Resend(env.RESEND_API_KEY);
-  const from = env.BOLETIN_FROM;
 
   const comprobar = (respuesta) => {
     if (respuesta?.error) throw new Error(`Resend: ${respuesta.error.message || respuesta.error.name || 'error'}`);
