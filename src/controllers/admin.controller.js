@@ -1,5 +1,6 @@
 const { serverError } = require('../utils/serverError');
 const { createClient } = require('@supabase/supabase-js');
+const { borrarCuenta } = require('../services/borrarCuenta');
 
 const getSupabaseAdmin = () => {
   const supabaseUrl = process.env.SUPABASE_URL;
@@ -46,11 +47,13 @@ const deleteUser = async (req, res) => {
       return res.status(400).json({ status: 'error', message: 'No puedes borrar tu propia cuenta de administrador.' });
     }
 
-    // 4. Proceder con la eliminación segura a nivel de Auth de Supabase
-    const { error: deleteError } = await supabaseAdmin.auth.admin.deleteUser(userIdToDelete);
-
-    if (deleteError) {
-      console.error('Supabase Auth error al eliminar usuario:', deleteError);
+    // 4. Borrar la cuenta y lo que no cae con ella (foto, incidencias, boletín).
+    try {
+      const { data, error } = await supabaseAdmin.auth.admin.getUserById(userIdToDelete);
+      if (error) throw error;
+      await borrarCuenta(supabaseAdmin, data.user);
+    } catch (deleteError) {
+      console.error('Error al eliminar usuario:', deleteError);
       // El detalle se queda en los logs: no devolver textos internos de Supabase.
       return res.status(500).json({ status: 'error', message: 'No se pudo eliminar el usuario.' });
     }

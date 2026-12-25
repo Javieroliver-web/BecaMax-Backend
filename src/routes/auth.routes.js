@@ -20,6 +20,8 @@ router.get('/google/callback', authController.googleCallback);
 router.post('/logout', authController.logout);
 router.get('/session', authController.getSession);
 router.post('/update-user', requireAuth, authController.updateUser);
+// Eliminar la cuenta con todo lo suyo (art. 17 RGPD).
+router.post('/borrar-cuenta', authLimiter, requireAuth, authController.eliminarCuenta);
 // Descargar mis datos (arts. 15 y 20 RGPD). authLimiter: es una consulta
 // pesada (7 tablas) y no hace falta más de unas pocas veces.
 router.get('/mis-datos', authLimiter, requireAuth, misDatosController.exportar);

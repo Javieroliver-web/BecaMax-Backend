@@ -19,6 +19,8 @@ const { withTimeout } = require('../utils/withTimeout');
 const TABLAS_PROPIAS = ['perfiles', 'favoritos', 'filtros_guardados', 'notificaciones', 'incidencias'];
 const TABLAS_ADMIN = { eventos_embudo: 'pasos_de_uso', system_logs: 'registro_de_accesos' };
 const MAXIMO_FILAS = 10000;
+// Sin los tokens de confirmación y de baja: son llaves, no datos suyos.
+const CAMPOS_BOLETIN = 'email, creado_en, confirmado_en, consentimiento_texto, consentimiento_version, consentimiento_en, ultimo_envio_en';
 
 async function leer(consulta, nombre) {
   const { data, error } = await withTimeout(consulta, 10000, `mis-datos: ${nombre}`);
@@ -41,6 +43,18 @@ async function exportar(req, res) {
       datos[clave] = await leer(
         supabaseServicio.from(tabla).select('*').eq('user_id', usuario.id).limit(MAXIMO_FILAS), tabla);
     }
+
+    // El boletín no necesita cuenta: es suyo si es de su mismo correo, que
+    // Supabase ya comprobó al confirmar la cuenta.
+    datos.boletin = usuario.email
+      ? await leer(supabaseServicio.from('suscriptores_boletin').select(CAMPOS_BOLETIN).eq('email', usuario.email.toLowerCase()), 'suscriptores_boletin')
+      : [];
+    const avatares = supabaseServicio.storage.from('avatars');
+    datos.fotos = (await leer(avatares.list(usuario.id, { limit: 1000 }), 'fotos'))
+      .map((f) => avatares.getPublicUrl(`${usuario.id}/${f.name}`).data.publicUrl);
+    // Tabla de supabase/alertas_avisos_setup.sql: si aún no está, no hay avisos.
+    datos.becas_avisadas = await leer(supabaseServicio.from('alertas_avisos').select('beca_id, creado_en').eq('user_id', usuario.id).limit(MAXIMO_FILAS), 'alertas_avisos')
+      .catch((err) => { if (err.cause?.code === 'PGRST205' || err.cause?.code === '42P01') return []; throw err; });
 
     const [perfil] = datos.perfiles;
     delete datos.perfiles;

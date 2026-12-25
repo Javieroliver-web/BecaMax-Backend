@@ -2,6 +2,8 @@ const { serverError } = require('../utils/serverError');
 const { getSupabaseAnon, getSupabaseAsUser, getSupabasePkce } = require('../config/supabaseAnon');
 const { setAuthCookies, clearAuthCookies, REFRESH_COOKIE } = require('../utils/authCookies');
 const { withTimeout } = require('../utils/withTimeout');
+const supabaseServicio = require('../config/supabase');
+const { borrarCuenta } = require('../services/borrarCuenta');
 
 const FRONTEND_ORIGIN = process.env.FRONTEND_URL || 'https://becamax.vercel.app';
 const PKCE_COOKIE = 'sb-google-pkce';
@@ -208,6 +210,18 @@ async function updateUser(req, res) {
   }
 }
 
+// ── Eliminar la cuenta ─────────────────────────────────────────
+// De QUIÉN es la cuenta lo dice solo la sesión: la petición no lleva ningún id.
+async function eliminarCuenta(req, res) {
+  try {
+    await borrarCuenta(supabaseServicio, req.user);
+    clearAuthCookies(res);
+    res.json({ status: 'success' });
+  } catch (err) {
+    return serverError(res, err, 'auth.eliminarCuenta');
+  }
+}
+
 // ── Login con Google ───────────────────────────────────────────
 // Flujo OAuth con PKCE entero en el servidor, para que la sesion acabe en
 // las mismas cookies httpOnly que el login con contraseña:
@@ -300,4 +314,4 @@ async function googleCallback(req, res) {
   }
 }
 
-module.exports = { register, resendConfirmation, login, forgotPassword, logout, getSession, updateUser, googleStart, googleCallback };
+module.exports = { register, resendConfirmation, login, forgotPassword, logout, getSession, updateUser, eliminarCuenta, googleStart, googleCallback };
