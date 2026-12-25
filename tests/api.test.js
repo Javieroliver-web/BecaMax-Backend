@@ -452,12 +452,10 @@ test('cambiar nombre o contraseña llega a Supabase con el token del usuario', a
   assert.deepStrictEqual(JSON.parse(put.cuerpo), { data: { full_name: 'Javi' } }, 'solo lo permitido');
 });
 
-test('el registro de visitas tiene su propio límite, más estricto que el general', async () => {
-  let ultimo;
-  for (let i = 0; i < 31; i++) {
-    ultimo = await fetch(`${base}/api/logs`, { method: 'POST', headers: ESCRITURA, body: '{"page":"/"}' });
-  }
-  assert.strictEqual(ultimo.status, 429);
+test('ya no se pueden escribir visitas inventadas en el registro del panel', async () => {
+  const r = await fetch(`${base}/api/logs`, { method: 'POST', headers: ESCRITURA, body: '{"page":"/"}' });
+  assert.strictEqual(r.status, 404);
+  assert.strictEqual(recibidas.length, 0);
 });
 
 test('el cron de difusión exige CRON_SECRET y no toca la base de datos sin él', async () => {
