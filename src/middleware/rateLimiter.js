@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const rateLimit = require('express-rate-limit');
 
 // ============================================================
@@ -15,23 +16,41 @@ const rateLimit = require('express-rate-limit');
 // se cae automáticamente al limiter en memoria de siempre, para que la
 // app siga funcionando sin esa pieza de infraestructura.
 
+// Dos cuentas por petición, cada 15 minutos:
+//   - `max` por visitante: su IP y quién dice ser (su navegador o, al entrar,
+//     el correo que escribe).
+//   - `maxPorIp` para la IP entera, cambie lo que cambie.
+//
+// Con una sola cuenta por IP, un instituto o una operadora móvil gastaban el
+// límite entre todos. Y desde que la web llama a la API por su propio dominio,
+// puede que Vercel nos dé su IP en vez de la del visitante (su documentación no
+// lo aclara de un proyecto a otro): entonces serían todos los usuarios a la vez.
+
+const resumen = (v) => crypto.createHash('sha256').update(String(v || '')).digest('base64url').slice(0, 22);
+const porNavegador = (req) => resumen(req.headers['user-agent']);
+// Contra una misma cuenta no vale cambiar de navegador ni de mayúsculas.
+const porCorreo = (req) => (typeof req.body?.email === 'string' && req.body.email.trim()
+    ? resumen(req.body.email.trim().toLowerCase()) : porNavegador(req));
+
 /**
- * Crea un limitador de `max` peticiones por IP cada 15 minutos.
- * `prefix` separa los contadores en Redis: cada limitador lleva el suyo.
+ * Crea un limitador. `prefix` separa los contadores en Redis: cada limitador
+ * lleva los suyos.
  */
-function buildLimiter({ max, prefix, message }) {
+function buildLimiter({ max, maxPorIp, quien = porNavegador, prefix, message }) {
     const url = process.env.UPSTASH_REDIS_REST_URL;
     const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+    const ip = (req) => req.ip || 'anon';
+    const visitante = (req) => `${ip(req)}|${quien(req)}`;
 
     if (!url || !token) {
         console.warn(`[RateLimit:${prefix}] UPSTASH_REDIS_REST_URL/TOKEN no configuradas: usando limiter en memoria (no persiste entre invocaciones serverless).`);
+        const enMemoria = (tope, keyGenerator) => rateLimit({
+            windowMs: 15 * 60 * 1000, max: tope, keyGenerator, message: { status: 'error', message }
+        });
         return [
             (req, res, next) => { res.setHeader('X-RateLimit-Backend', 'memory'); next(); },
-            rateLimit({
-                windowMs: 15 * 60 * 1000,
-                max,
-                message: { status: 'error', message }
-            })
+            enMemoria(maxPorIp, ip),
+            enMemoria(max, visitante)
         ];
     }
 
@@ -39,21 +58,21 @@ function buildLimiter({ max, prefix, message }) {
     const { Redis } = require('@upstash/redis');
 
     const redis = new Redis({ url, token });
-    const ratelimit = new Ratelimit({
-        redis,
-        limiter: Ratelimit.slidingWindow(max, '15 m'),
-        analytics: true,
-        prefix
+    const enRedis = (tope, prefijo) => new Ratelimit({
+        redis, limiter: Ratelimit.slidingWindow(tope, '15 m'), analytics: true, prefix: prefijo
     });
+    const limiteVisitante = enRedis(max, prefix);
+    const limiteIp = enRedis(maxPorIp, `${prefix}-ip`);
 
     return async (req, res, next) => {
         try {
-            const identifier = req.ip || 'anon';
-            const { success, limit, remaining } = await ratelimit.limit(identifier);
+            const [{ success, limit, remaining }, deLaIp] = await Promise.all([
+                limiteVisitante.limit(visitante(req)), limiteIp.limit(ip(req))
+            ]);
             res.setHeader('X-RateLimit-Backend', 'upstash');
             res.setHeader('X-RateLimit-Limit', limit);
             res.setHeader('X-RateLimit-Remaining', remaining);
-            if (!success) {
+            if (!success || !deLaIp.success) {
                 return res.status(429).json({ status: 'error', message });
             }
             next();
@@ -69,6 +88,7 @@ function buildLimiter({ max, prefix, message }) {
 // Límite general de toda la API.
 const globalLimiter = buildLimiter({
     max: 300,
+    maxPorIp: 3000,
     prefix: 'becamax-ratelimit',
     message: 'Demasiadas peticiones desde esta IP. Inténtalo más tarde.'
 });
@@ -80,15 +100,18 @@ const globalLimiter = buildLimiter({
 // capa corta el abuso antes de gastar cuota de Supabase y de Resend.
 const authLimiter = buildLimiter({
     max: 20,
+    maxPorIp: 200,
+    quien: porCorreo,
     prefix: 'becamax-ratelimit-auth',
     message: 'Demasiados intentos. Espera unos minutos antes de volver a probar.'
 });
 
 // Boletín: el alta manda un correo a la dirección que se escriba. 5 cada
-// 15 min por IP bastan para una persona real y frenan usarlo para mandar
+// 15 min bastan para una persona real y frenan usarlo para mandar
 // correos a direcciones ajenas.
 const boletinLimiter = buildLimiter({
     max: 5,
+    maxPorIp: 30,
     prefix: 'becamax-ratelimit-boletin',
     message: 'Demasiadas peticiones. Espera unos minutos antes de volver a probar.'
 });

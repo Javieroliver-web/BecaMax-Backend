@@ -7,6 +7,12 @@ const REFRESH_COOKIE = 'sb-refresh-token';
 // porque el frontend vive en un dominio totalmente distinto,
 // becamax.vercel.app vs beca-max-backend.vercel.app: es una peticion
 // cross-site de verdad, no solo cross-origin).
+//
+// 25/12/2026: la web pasa a llamar a la API por su propio dominio (rewrites de
+// su vercel.json), porque Safari bloquea las cookies de otros sitios. Con eso
+// bastaría "Lax", pero se queda "None" mientras haya páginas antiguas abiertas
+// que llamen directamente a este dominio: con "Lax" se quedarían sin sesión.
+// "None" funciona en los dos casos, y la CSRF la para requireFetchHeader.
 const isProd = process.env.NODE_ENV === 'production';
 
 // Los atributos de cada cookie, iguales al crearla y al BORRARLA. Hasta el

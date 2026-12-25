@@ -71,8 +71,10 @@ async function supabaseHttp({ tablas = {}, unicos = {}, usuarios = {}, sesiones 
     if (u.pathname === '/auth/v1/logout') return responder(204);
     if (u.pathname === '/auth/v1/recover') return responder(200, {});
     if (u.pathname === '/auth/v1/token') {
-      const id = String(json()?.refresh_token || '').replace('refresco-', '');
-      const usuario = u.searchParams.get('grant_type') === 'refresh_token' && estado.usuarios[id];
+      // refresh_token (renovar) o pkce (la vuelta de Google: auth_code 'codigo-<id>').
+      const id = String(json()?.refresh_token || json()?.auth_code || '').replace(/^(refresco|codigo)-/, '');
+      const pkce = u.searchParams.get('grant_type') === 'pkce';
+      const usuario = (!pkce || json().code_verifier) && estado.usuarios[id];
       if (!usuario) return responder(400, { error_code: 'invalid_grant', msg: 'Invalid Refresh Token' });
       return responder(200, { access_token: `token-${id}`, refresh_token: `refresco-${id}`, expires_in: 3600, token_type: 'bearer', user: usuario });
     }

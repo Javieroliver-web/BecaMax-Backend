@@ -49,7 +49,12 @@ const corsOptions = {
 };
 app.use(cors(corsOptions));
 
-// 3. Limitador de peticiones - 300 peticiones cada 15 min por IP.
+// Todo lo de la API es de quien lo pide (su sesión, sus datos): que no lo guarde
+// ninguna caché por el camino. La web la llama a través de su propio dominio
+// (rewrites de su vercel.json) y ahí hay una CDN en medio.
+app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+
+// 3. Limitador de peticiones - 300 cada 15 min por visitante, con tope por IP.
 // Usa Upstash Redis (compartido entre invocaciones serverless) si está
 // configurado; si no, cae a un limiter en memoria. Ver middleware/rateLimiter.js.
 app.use(limiter);
@@ -83,9 +88,10 @@ app.use('/api/db',        dbRoutes);
 app.use('/api/storage',   storageRoutes);
 app.use('/api/consentimiento', consentimientoRoutes);
 
-// Rutas de prueba
+// Rutas de prueba. `ip` es la de quien pregunta, tal como la ve el límite de
+// peticiones: para comprobar que a través de la web no sale la de Vercel.
 app.get('/api/ping', (req, res) => {
-  res.json({ message: 'Pong! El servidor BecaMax está funcionando correctamente.', status: 'success' });
+  res.json({ message: 'Pong! El servidor BecaMax está funcionando correctamente.', status: 'success', ip: req.ip });
 });
 
 // 404 para cualquier ruta que no exista. Va la última, después de todas las

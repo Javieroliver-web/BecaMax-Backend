@@ -102,11 +102,59 @@ async function forgotPassword(req, res) {
     const { email, captchaToken } = req.body;
     if (faltanDatos(res, email)) return;
     const anon = getSupabaseAnon();
-    const { error } = await anon.auth.resetPasswordForEmail(email, { captchaToken });
+    const { error } = await anon.auth.resetPasswordForEmail(email, {
+      captchaToken,
+      // Tiene que estar en Supabase → Authentication → URL Configuration →
+      // Redirect URLs. Si falta, el enlace lleva a la portada, que también
+      // sabe reconocerlo y mandar a esta página (index.html).
+      redirectTo: `${FRONTEND_ORIGIN}/pages/nueva-contrasena`,
+    });
     if (error) return res.status(400).json({ status: 'error', message: error.message });
     res.json({ status: 'success' });
   } catch (err) {
     return serverError(res, err, 'auth.forgotPassword');
+  }
+}
+
+// ── Contraseña nueva desde el enlace del correo ────────────────
+// El enlace de Supabase deja en la dirección de la página un token de un solo
+// uso. La página lo manda aquí con la contraseña nueva; si vale, se cambia y la
+// persona se queda dentro con las cookies de siempre.
+async function nuevaContrasena(req, res) {
+  try {
+    const { access_token: accessToken, refresh_token: refreshToken, password } = req.body;
+    if (faltanDatos(res, accessToken, password)) return;
+    if (password.length < 8) {
+      return res.status(400).json({ status: 'error', message: 'La contraseña debe tener al menos 8 caracteres.' });
+    }
+
+    const { ok, status, cuerpo } = await cambiarUsuario(accessToken, { password });
+    if (!ok) {
+      const message = [401, 403].includes(status)
+        ? 'El enlace ha caducado o ya se ha usado. Pide otro desde «¿Olvidaste tu contraseña?».'
+        : cuerpo.msg || cuerpo.message || 'No se pudo cambiar la contraseña.';
+      return res.status(400).json({ status: 'error', message });
+    }
+
+    // La contraseña ya está cambiada: si no se puede abrir la sesión, entra
+    // después con ella desde el inicio de sesión.
+    let sesion = false;
+    if (typeof refreshToken === 'string' && refreshToken) {
+      try {
+        const { data, error } = await withTimeout(
+          getSupabaseAnon().auth.refreshSession({ refresh_token: refreshToken }), 8000, 'auth.refreshSession()'
+        );
+        if (!error && data.session && data.user.id === cuerpo.id && !(await revokeIfBlocked(data.session, data.user))) {
+          setAuthCookies(res, data.session);
+          sesion = true;
+        }
+      } catch (err) {
+        console.error('[nuevaContrasena] Cambiada, pero sin abrir sesión:', err.message);
+      }
+    }
+    res.json({ status: 'success', data: { sesion } });
+  } catch (err) {
+    return serverError(res, err, 'auth.nuevaContrasena');
   }
 }
 
@@ -173,6 +221,22 @@ async function getSession(req, res) {
   }
 }
 
+// Llamada directa a GoTrue: auth.updateUser() exige una sesión guardada en
+// el cliente y en el servidor no la hay, así que siempre respondía
+// "Auth session missing!" (roto desde el paso a cookies httpOnly).
+async function cambiarUsuario(accessToken, attrs) {
+  const respuesta = await withTimeout(fetch(`${process.env.SUPABASE_URL}/auth/v1/user`, {
+    method: 'PUT',
+    headers: {
+      apikey: process.env.SUPABASE_ANON_KEY,
+      authorization: `Bearer ${accessToken}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(attrs),
+  }), 8000, 'PUT /auth/v1/user');
+  return { ok: respuesta.ok, status: respuesta.status, cuerpo: await respuesta.json().catch(() => ({})) };
+}
+
 // ── Actualizar usuario (nombre, contraseña) ────────────────────
 async function updateUser(req, res) {
   try {
@@ -187,20 +251,8 @@ async function updateUser(req, res) {
       return res.status(400).json({ status: 'error', message: 'Nada que actualizar.' });
     }
 
-    // Llamada directa a GoTrue: auth.updateUser() exige una sesión guardada en
-    // el cliente y en el servidor no la hay, así que siempre respondía
-    // "Auth session missing!" (roto desde el paso a cookies httpOnly).
-    const respuesta = await withTimeout(fetch(`${process.env.SUPABASE_URL}/auth/v1/user`, {
-      method: 'PUT',
-      headers: {
-        apikey: process.env.SUPABASE_ANON_KEY,
-        authorization: `Bearer ${req.accessToken}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify(attrs),
-    }), 8000, 'PUT /auth/v1/user');
-    const cuerpo = await respuesta.json().catch(() => ({}));
-    if (!respuesta.ok) {
+    const { ok, cuerpo } = await cambiarUsuario(req.accessToken, attrs);
+    if (!ok) {
       const message = cuerpo.msg || cuerpo.message || cuerpo.error_description || 'No se pudo actualizar.';
       return res.status(400).json({ status: 'error', message });
     }
@@ -228,6 +280,8 @@ async function eliminarCuenta(req, res) {
 //   1. /google          -> pide a Supabase la URL de Google y guarda el code
 //                          verifier en una cookie httpOnly de 10 minutos.
 //   2. Google -> Supabase -> /google/callback?code=...
+//      Si no trae la cookie, es que el flujo empezó en el dominio de la web
+//      (que reenvía /api hacia aquí): se le pasa la vuelta a ella.
 //   3. /google/callback -> canjea el codigo con ese verifier, aplica el
 //                          mismo bloqueo que el login y redirige a la web.
 // El perfil se crea solo con el trigger on_auth_user_created, igual que en
@@ -250,8 +304,12 @@ function memoryStorage(initial = {}) {
 }
 
 function callbackUrl(req) {
+  // Siempre el dominio de la API, que es el que está en las Redirect URLs de
+  // Supabase, aunque la petición llegue reenviada desde el de la web.
   // trust proxy esta activo en app.js: en Vercel req.protocol ya es https.
-  return `${process.env.BACKEND_URL || `${req.protocol}://${req.get('host')}`}/api/auth/google/callback`;
+  const propio = `${req.protocol}://${req.get('host')}`;
+  const base = process.env.BACKEND_URL || (propio === FRONTEND_ORIGIN ? 'https://beca-max-backend.vercel.app' : propio);
+  return `${base}/api/auth/google/callback`;
 }
 
 function redirectToAuthError(res, reason) {
@@ -292,6 +350,10 @@ async function googleCallback(req, res) {
 
   try {
     const { code, error: oauthError } = req.query;
+    if (typeof code === 'string' && !state.items && !req.query.rebote) {
+      // El código solo no sirve de nada: hace falta la cookie del que empezó.
+      return res.redirect(303, `${FRONTEND_ORIGIN}/api/auth/google/callback?rebote=1&code=${encodeURIComponent(code)}`);
+    }
     // El usuario cancelo en Google, o Supabase rechazo el proveedor.
     if (oauthError || typeof code !== 'string' || !state.items) {
       if (oauthError) console.error('[googleCallback] Error devuelto por el proveedor:', oauthError, req.query.error_description);
@@ -314,4 +376,4 @@ async function googleCallback(req, res) {
   }
 }
 
-module.exports = { register, resendConfirmation, login, forgotPassword, logout, getSession, updateUser, eliminarCuenta, googleStart, googleCallback };
+module.exports = { register, resendConfirmation, login, forgotPassword, nuevaContrasena, logout, getSession, updateUser, eliminarCuenta, googleStart, googleCallback };

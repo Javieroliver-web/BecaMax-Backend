@@ -13,6 +13,7 @@ router.post('/register', authLimiter, authController.register);
 router.post('/resend', authLimiter, authController.resendConfirmation);
 router.post('/login', authLimiter, authController.login);
 router.post('/forgot-password', authLimiter, authController.forgotPassword);
+router.post('/nueva-contrasena', authLimiter, authController.nuevaContrasena);
 // Login con Google: navegaciones GET de primer nivel (no fetch), por eso no
 // les afecta requireFetchHeader, que solo exige la cabecera en escrituras.
 router.get('/google', authLimiter, authController.googleStart);
