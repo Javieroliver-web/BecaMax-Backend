@@ -134,6 +134,25 @@ test('semanal: si se dispara dos veces, no se repite', async () => {
   assert.strictEqual(correo.lotes.length, 1);
 });
 
+test('semanal: dos ejecuciones a la vez mandan un solo correo a cada persona', async () => {
+  const sb = supabaseMemoria({ becas: BECAS, suscriptores_boletin: SUBS }, { unicos: UNICOS });
+  const correo = correoFalso();
+  const envio = () => boletin.enviarBoletinSemanal(sb, correo, { ahora: AHORA, env: ENV });
+  const [a, b] = await Promise.all([envio(), envio()]);
+  assert.deepStrictEqual(correo.lotes.flat().map((m) => m.to), ['ana@example.com']);
+  assert.strictEqual(a.enviados + b.enviados, 1);
+});
+
+test('semanal: si el lote falla, la fecha del envío anterior vuelve a su sitio', async () => {
+  const anterior = '2026-09-20T09:00:00.000Z';
+  const sb = supabaseMemoria({ becas: BECAS, suscriptores_boletin: [{ ...SUBS[0], ultimo_envio_en: anterior }] }, { unicos: UNICOS });
+  await boletin.enviarBoletinSemanal(sb, correoFalso({ falla: true }), { ahora: AHORA, env: ENV });
+  assert.strictEqual(sb.tablas.suscriptores_boletin[0].ultimo_envio_en, anterior);
+  const correo = correoFalso();
+  await boletin.enviarBoletinSemanal(sb, correo, { ahora: AHORA, env: ENV });
+  assert.strictEqual(correo.lotes.length, 1, 'se puede reintentar el mismo día');
+});
+
 test('semanal: sin becas que contar no se manda nada', async () => {
   const sb = supabaseMemoria({ becas: [BECAS[2], BECAS[3]], suscriptores_boletin: SUBS }, { unicos: UNICOS });
   const correo = correoFalso();
@@ -147,7 +166,7 @@ test('semanal: si Resend falla se cuenta el fallo y no se marca como enviado', a
   const r = await boletin.enviarBoletinSemanal(sb, correoFalso({ falla: true }), { ahora: AHORA, env: ENV });
   assert.strictEqual(r.errores, 1);
   assert.match(r.primerError, /dominio no verificado/);
-  assert.strictEqual(sb.tablas.suscriptores_boletin.find((s) => s.id === 1).ultimo_envio_en, undefined);
+  assert.strictEqual(sb.tablas.suscriptores_boletin.find((s) => s.id === 1).ultimo_envio_en ?? null, null);
 });
 
 test('los datos de la BDNS se escapan en el HTML del correo', () => {

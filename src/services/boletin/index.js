@@ -176,6 +176,29 @@ async function seleccionarBecas(supabase, ahora) {
   return { nuevas, cierran };
 }
 
+// Marca el lote como enviado ANTES de mandarlo y devuelve solo a quienes ha
+// podido marcar: si el cron se dispara dos veces a la vez, la segunda no
+// consigue a nadie y no repite (igual que reservar() en la difusión).
+async function reservarLote(supabase, lote, ahora, limiteRepeticion) {
+  const marcar = () => supabase.from('suscriptores_boletin').update({ ultimo_envio_en: iso(ahora) }).in('id', lote.map((s) => s.id));
+  const marcados = new Set();
+  for (const consulta of [marcar().is('ultimo_envio_en', null), marcar().lt('ultimo_envio_en', iso(limiteRepeticion))]) {
+    const { data, error } = await consulta.select('id');
+    if (error) throw new Error(`reservar suscriptores: ${error.message}`);
+    for (const fila of data || []) marcados.add(fila.id);
+  }
+  return lote.filter((s) => marcados.has(s.id));
+}
+
+// El lote no ha salido: cada uno recupera la fecha que tenía para reintentarlo.
+async function soltarLote(supabase, lote) {
+  for (const s of lote) {
+    const { error } = await supabase.from('suscriptores_boletin')
+      .update({ ultimo_envio_en: s.ultimo_envio_en ?? null }).eq('id', s.id);
+    if (error) console.error('[boletin] No se pudo soltar la reserva del suscriptor', s.id, error.message);
+  }
+}
+
 async function enviarBoletinSemanal(supabase, correo, { ahora = new Date(), env = process.env, dryRun = false } = {}) {
   const resumen = { suscriptores: 0, enviados: 0, errores: 0, primerError: null, pendientesBorrados: 0, becas: { nuevas: 0, cierran: 0 } };
 
@@ -201,7 +224,14 @@ async function enviarBoletinSemanal(supabase, correo, { ahora = new Date(), env 
 
   const { backend } = urls(env);
   for (let i = 0; i < destinatarios.length; i += TAMANO_LOTE) {
-    const lote = destinatarios.slice(i, i + TAMANO_LOTE);
+    let lote;
+    try {
+      lote = await reservarLote(supabase, destinatarios.slice(i, i + TAMANO_LOTE), ahora, limiteRepeticion);
+    } catch (err) {
+      resumen.primerError = resumen.primerError || err.message;
+      break; // la base de datos no responde: sin reserva no se manda nada
+    }
+    if (!lote.length) continue;
     const mensajes = lote.map((s) => {
       const enlaceBaja = `${backend}/api/boletin/baja?token=${s.token_baja}`;
       return {
@@ -216,12 +246,8 @@ async function enviarBoletinSemanal(supabase, correo, { ahora = new Date(), env 
     } catch (err) {
       resumen.errores += lote.length;
       resumen.primerError = resumen.primerError || String(err.message).slice(0, 300);
+      await soltarLote(supabase, lote);
       continue;
-    }
-    const { error: e2 } = await supabase.from('suscriptores_boletin')
-      .update({ ultimo_envio_en: iso(ahora) }).in('id', lote.map((s) => s.id));
-    if (e2) {
-      resumen.primerError = resumen.primerError || `apuntar envío: ${e2.message}`;
     }
     resumen.enviados += lote.length;
   }
