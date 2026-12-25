@@ -93,6 +93,11 @@ test('descargar mis datos incluye el boletín, las fotos y los avisos, sin clave
   assert.deepStrictEqual(datos.fotos.map((f) => f.split('/avatars/')[1]), [`${ANA}/a.jpeg`, `${ANA}/b.jpeg`]);
   assert.deepStrictEqual(datos.becas_avisadas.map((a) => a.beca_id), [7]);
 
-  delete sb.tablas.alertas_avisos;   // el SQL todavía sin ejecutar
-  assert.deepStrictEqual((await pedir()).becas_avisadas, []);
+  // Los dos SQL todavía sin ejecutar: la descarga sale igual, sin esas partes.
+  delete sb.tablas.alertas_avisos;
+  delete sb.tablas.suscriptores_boletin;
+  const sinSql = await pedir();
+  assert.deepStrictEqual(sinSql.becas_avisadas, []);
+  assert.deepStrictEqual(sinSql.boletin, []);
+  assert.strictEqual(sinSql.cuenta.id, ANA);
 });

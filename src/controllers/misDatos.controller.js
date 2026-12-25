@@ -28,6 +28,13 @@ async function leer(consulta, nombre) {
   return data || [];
 }
 
+// Tablas con su propio SQL (boletin_setup, alertas_avisos_setup): mientras no se
+// ejecute no hay nada de nadie que descargar, y el resto tiene que salir igual.
+const leerSiExiste = (consulta, nombre) => leer(consulta, nombre).catch((err) => {
+  if (['PGRST205', '42P01'].includes(err.cause?.code)) return [];
+  throw err;
+});
+
 async function exportar(req, res) {
   try {
     const usuario = req.user;               // requireAuth garantiza que existe
@@ -47,14 +54,12 @@ async function exportar(req, res) {
     // El boletín no necesita cuenta: es suyo si es de su mismo correo, que
     // Supabase ya comprobó al confirmar la cuenta.
     datos.boletin = usuario.email
-      ? await leer(supabaseServicio.from('suscriptores_boletin').select(CAMPOS_BOLETIN).eq('email', usuario.email.toLowerCase()), 'suscriptores_boletin')
+      ? await leerSiExiste(supabaseServicio.from('suscriptores_boletin').select(CAMPOS_BOLETIN).eq('email', usuario.email.toLowerCase()), 'suscriptores_boletin')
       : [];
     const avatares = supabaseServicio.storage.from('avatars');
     datos.fotos = (await leer(avatares.list(usuario.id, { limit: 1000 }), 'fotos'))
       .map((f) => avatares.getPublicUrl(`${usuario.id}/${f.name}`).data.publicUrl);
-    // Tabla de supabase/alertas_avisos_setup.sql: si aún no está, no hay avisos.
-    datos.becas_avisadas = await leer(supabaseServicio.from('alertas_avisos').select('beca_id, creado_en').eq('user_id', usuario.id).limit(MAXIMO_FILAS), 'alertas_avisos')
-      .catch((err) => { if (err.cause?.code === 'PGRST205' || err.cause?.code === '42P01') return []; throw err; });
+    datos.becas_avisadas = await leerSiExiste(supabaseServicio.from('alertas_avisos').select('beca_id, creado_en').eq('user_id', usuario.id).limit(MAXIMO_FILAS), 'alertas_avisos');
 
     const [perfil] = datos.perfiles;
     delete datos.perfiles;

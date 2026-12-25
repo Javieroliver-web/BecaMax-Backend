@@ -34,3 +34,8 @@ test('el límite general es por visitante, no toda la IP a la vez', async () => 
   assert.strictEqual(await ping('movil'), 429);
   assert.strictEqual(await ping('portatil'), 200);
 });
+
+test('quien pide no puede inventarse la IP: cuenta la última de la cabecera, la que pone Vercel', async () => {
+  const r = await fetch(`${app.base}/api/ping`, { headers: { 'x-forwarded-for': '1.2.3.4, 203.0.113.9', 'x-real-ip': '1.2.3.4', 'user-agent': 'ip' } });
+  assert.strictEqual((await r.json()).ip, '203.0.113.9');
+});
