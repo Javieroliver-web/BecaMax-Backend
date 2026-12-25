@@ -17,8 +17,8 @@ CREATE TABLE IF NOT EXISTS perfiles (
 
 ALTER TABLE perfiles ENABLE ROW LEVEL SECURITY;
 
--- NOTA (2026-08-29): usa public.is_admin() (definida en master_repair.sql /
--- fix_rls.sql; debe ejecutarse antes que este archivo) en vez de la
+-- NOTA (2026-08-29): usa public.is_admin() (definida en master_repair.sql,
+-- que se ejecuta antes que este archivo: ver el orden en el README) en vez de la
 -- subconsulta directa contra perfiles. Esa subconsulta exige que CUALQUIER
 -- rol que toque esta tabla tenga GRANT de SELECT sobre perfiles -- ver
 -- grant_permissions.sql, que se lo quita a `anon` a propósito.
@@ -56,7 +56,7 @@ CREATE POLICY "owner_all" ON filtros_guardados
 -- ============================================================
 CREATE TABLE IF NOT EXISTS incidencias (
   id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id     UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  user_id     UUID REFERENCES auth.users(id) ON DELETE CASCADE,
   tipo        TEXT NOT NULL,
   descripcion TEXT NOT NULL,
   estado      TEXT NOT NULL DEFAULT 'pendiente',
@@ -72,7 +72,10 @@ ALTER TABLE incidencias ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Cualquiera puede insertar incidencias" ON incidencias;
 CREATE POLICY "Cualquiera puede insertar incidencias" ON incidencias
   FOR INSERT
-  WITH CHECK (true);
+  -- Sin cuenta, o a su propio nombre: nunca a nombre de otro. (Con
+  -- WITH CHECK (true), volver a ejecutar este archivo deshacía lo que cerró
+  -- perfiles_sin_escalada_y_rendimiento.sql.)
+  WITH CHECK (user_id IS NULL OR user_id = (SELECT auth.uid()));
 
 -- Solo el dueño o los administradores pueden ver/gestionar incidencias
 DROP POLICY IF EXISTS "Usuarios ven sus propias incidencias o admin ve todas" ON incidencias;

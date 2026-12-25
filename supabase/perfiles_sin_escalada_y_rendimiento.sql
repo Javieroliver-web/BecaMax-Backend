@@ -39,8 +39,14 @@ alter policy "Cualquiera puede insertar incidencias" on public.incidencias
 alter policy "Usuarios ven sus propias incidencias o admin ve todas" on public.incidencias
   using (((select auth.uid()) = user_id) or ((select perfiles.rol from perfiles where perfiles.user_id = (select auth.uid())) = 'admin'::text));
 
-alter policy "Only admins/service role can modify becas" on public.becas
-  using ((select auth.role()) = 'service_role'::text);
+-- Esta política solo existe en producción: ningún archivo de aquí la crea.
+do $$ begin
+  if exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'becas'
+             and policyname = 'Only admins/service role can modify becas') then
+    alter policy "Only admins/service role can modify becas" on public.becas
+      using ((select auth.role()) = 'service_role'::text);
+  end if;
+end $$;
 
 -- 3. Claves ajenas sin índice.
 create index if not exists idx_eventos_embudo_user_id on public.eventos_embudo (user_id);
