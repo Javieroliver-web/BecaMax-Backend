@@ -23,6 +23,10 @@ USING ( bucket_id = 'avatars' );
 
 -- 3 a 5. Subir, cambiar y borrar: solo dentro de la carpeta propia. La web
 --        guarda cada foto en «<id del usuario>/<archivo>» (js/perfil.js).
+--        Las dos primeras solo existen en producción (vistas el 26/12/2026) y
+--        dejaban subir y cambiar fotos en la carpeta de cualquiera.
+DROP POLICY IF EXISTS "Permitir subir avatares" ON storage.objects;
+DROP POLICY IF EXISTS "Permitir actualizar avatares" ON storage.objects;
 DROP POLICY IF EXISTS "Users can upload their own avatars." ON storage.objects;
 CREATE POLICY "Users can upload their own avatars."
 ON storage.objects FOR INSERT TO authenticated
