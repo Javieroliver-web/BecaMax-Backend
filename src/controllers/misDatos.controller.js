@@ -2,9 +2,7 @@
 //
 // De QUIÉN son los datos lo decide SIEMPRE req.user.id, que sale del token de
 // sesión ya verificado contra Supabase Auth (middleware attachUser). Nada de la
-// petición puede cambiarlo. Es justo lo que le faltaba al portal de derechos
-// de Vesta, donde el usuarioId venía en el cuerpo y cualquiera podía pedir los
-// datos (o el borrado) de otro (revisión del 24/09/2026).
+// petición (dirección, cabeceras o cuerpo) puede cambiarlo.
 //
 // - Las tablas que el usuario ya puede leer se consultan CON SU TOKEN: RLS
 //   garantiza que solo salen sus filas.

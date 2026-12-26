@@ -59,7 +59,7 @@ function buildLimiter({ max, maxPorIp, quien = porNavegador, prefix, message }) 
 
     const redis = new Redis({ url, token });
     const enRedis = (tope, prefijo) => new Ratelimit({
-        redis, limiter: Ratelimit.slidingWindow(tope, '15 m'), analytics: true, prefix: prefijo
+        redis, limiter: Ratelimit.slidingWindow(tope, '15 m'), analytics: false, prefix: prefijo
     });
     const limiteVisitante = enRedis(max, prefix);
     const limiteIp = enRedis(maxPorIp, `${prefix}-ip`);

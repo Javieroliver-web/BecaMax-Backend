@@ -27,7 +27,7 @@ Cada día, las becas nuevas de la BDNS que sincroniza el cron de las 06:00 se pu
 | `DIFUSION_MAX_POR_EJECUCION` | `5` | Opcional. Máximo por canal y día (1–20). |
 | `DIFUSION_DESDE` | `2026-10-01` | Opcional. Solo becas añadidas a BecaMax desde esa fecha. Evita anunciar en bloque las que ya estaban. |
 
-Ya existentes que también usa: `CRON_SECRET`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `FRONTEND_URL`, `DISCORD_WEBHOOK_URL`.
+También usa las de la API: `CRON_SECRET`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `FRONTEND_URL` y, para avisar de los fallos, `DISCORD_WEBHOOK_URL`.
 
 Si un canal está en `on` pero faltan sus credenciales, se omite con un único aviso en el log.
 
@@ -77,14 +77,14 @@ Todos los **lunes a las 09:00 UTC** (`/api/boletin/process_cron`) se manda a los
 | Variable | Ejemplo | Para qué |
 |---|---|---|
 | `BOLETIN_FROM` | `BecaMax <boletin@becamax.es>` | Remitente. **Debe ser de un dominio verificado en Resend.** Sin esta variable, el boletín queda apagado. |
-| `RESEND_API_KEY` | (ya existe) | La misma que usan las alertas. |
+| `RESEND_API_KEY` | (la de tu cuenta de Resend) | La misma que usan las alertas. Sin ella, ni alertas ni boletín. |
 | `BACKEND_URL` | `https://beca-max-backend.vercel.app` | Opcional. Base de los enlaces de confirmación y baja. |
 | `HCAPTCHA_SECRET` | `0x…` | Opcional pero recomendado. La clave secreta de hCaptcha, la misma del panel de hCaptcha que usa Supabase. |
 
 ## Pasos manuales
 
 1. **Dominio propio verificado en Resend.** Sin él, Resend solo deja enviar a la dirección de tu propia cuenta. Añade los registros DNS que pide Resend y pon `BOLETIN_FROM` con una dirección de ese dominio.
-   - ⚠ Las alertas de cada usuario tampoco salen hasta entonces: su remitente por defecto es `alertas@becamax.es`, de un dominio que no existe. Con el dominio verificado, pon `ALERTAS_FROM` (por ejemplo `BecaMax Alertas <alertas@tudominio.es>`). Mientras tanto, cada envío rechazado se avisa a Discord y queda apuntado en el panel (`ALERTAS_FALLIDAS`), y la beca se reintenta al día siguiente.
+   - ⚠ Las alertas de cada usuario tampoco salen hasta entonces: hacen falta `RESEND_API_KEY` y un dominio verificado. Cuando los tengas, pon `ALERTAS_FROM` (por ejemplo `BecaMax Alertas <alertas@tudominio.es>`). Con la clave puesta y el dominio sin verificar, cada envío rechazado se avisa a Discord y queda apuntado en el panel (`ALERTAS_FALLIDAS`), y la beca se reintenta al día siguiente.
 2. **Supabase:** ejecuta `supabase/boletin_setup.sql`. La última consulta debe devolver `true` en las tres columnas.
 3. **Vercel:** añade `BOLETIN_FROM` y, si quieres, `HCAPTCHA_SECRET`.
 4. **Frontend** (repositorio `BecaMax-Frontend`, rama `feat/boletin-alta`):

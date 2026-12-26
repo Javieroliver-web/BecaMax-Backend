@@ -12,7 +12,10 @@ const CAMPOS_NUMERO = ['importeMin', 'importeMax', 'edad', 'renta'];
 // 'YYYY-MM-DD' de hoy en España. En Vercel el reloj va en UTC: entre las 00:00
 // y las 02:00 de Madrid allí todavía es ayer.
 function hoyEnEspana(ahora = new Date()) {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Madrid' }).format(ahora);
+    // Por partes: no todos los sistemas escriben «en-CA» como AAAA-MM-DD.
+    const partes = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Madrid', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(ahora);
+    const p = Object.fromEntries(partes.map(({ type, value }) => [type, value]));
+    return `${p.year}-${p.month}-${p.day}`;
 }
 
 const diaUTC = (iso) => {

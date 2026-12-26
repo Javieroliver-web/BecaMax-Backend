@@ -114,7 +114,7 @@ test('descargar mis datos exige sesión', async () => {
 });
 
 test('descargar mis datos: solo los tuyos, aunque la petición diga otra cosa', async () => {
-  // Intento de pedir los de otro por todas las vías que usaba Vesta.
+  // Intento de pedir los de otro por la dirección y por las cabeceras.
   const r = await fetch(`${base}/api/auth/mis-datos?user_id=id-de-otro&usuarioId=id-de-otro`, {
     headers: { ...SESION_JAVI, 'x-user-id': 'id-de-otro' },
   });
