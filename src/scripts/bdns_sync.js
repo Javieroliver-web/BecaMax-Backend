@@ -27,6 +27,7 @@ async function main() {
     }
 
     console.log(` Sincronización completada: ${resultado.ok} becas actualizadas, ${resultado.fallos} fallos.`);
+    if (resultado.sinDetalle) console.error(` Ojo: ${resultado.sinDetalle} convocatorias no se han podido leer. Vuelve a lanzarlo más tarde.`);
     process.exit(resultado.fallos > 0 && resultado.ok === 0 ? 1 : 0);
   } catch (error) {
     console.error(' Error fatal en el sincronizador:', error);

@@ -182,3 +182,45 @@ test('mapearABeca: sin plazo claro, cerrada o sin bases oficiales no se guarda',
   assert.strictEqual(mapearABeca(detalleBase({ fechaFinSolicitud: '2020-01-01' }), 'Andalucía'), null);
   assert.strictEqual(mapearABeca(detalleBase({ textFin: '31/12/2099', urlBasesReguladoras: null }), 'Andalucía'), null);
 });
+
+// Casos reales de la BDNS (diciembre de 2026).
+const PERSONAS = [{ descripcion: 'PERSONAS FÍSICAS QUE NO DESARROLLAN ACTIVIDAD ECONÓMICA' }];
+const ENTIDADES = [{ descripcion: 'PERSONAS JURÍDICAS QUE NO DESARROLLAN ACTIVIDAD ECONÓMICA' }];
+const abierta = (extra) => mapearABeca(detalleBase({ textFin: '31/12/2099', ...extra }), 'Andalucía');
+
+test('mapearABeca: un convenio o una subvención nominativa entre administraciones no es una beca que se pueda pedir', () => {
+  assert.strictEqual(abierta({ descripcion: 'CONVENIO PROGRAMA BECAS FUNDACIÓN CAMPUS CÓRDOBA', tipoConvocatoria: 'Concesión directa - instrumental', tiposBeneficiarios: ENTIDADES }), null);
+  assert.ok(abierta({ tipoConvocatoria: 'Concesión directa - canónica', tiposBeneficiarios: PERSONAS }), 'las ayudas directas a personas sí');
+  assert.ok(abierta({ tipoConvocatoria: 'Concurrencia competitiva - canónica', tiposBeneficiarios: ENTIDADES }), 'una universidad marcó «jurídicas» en unas becas de movilidad (932777)');
+  assert.ok(abierta({}), 'sin esos datos no se descarta nada');
+});
+
+test('mapearABeca: el enlace es la ficha oficial de la convocatoria, y no un PDF de bases de hace años', () => {
+  const beca = abierta({ codigoBDNS: '938686', urlBasesReguladoras: 'www.juntadeandalucia.es/boja' });
+  assert.strictEqual(beca.url, 'https://www.infosubvenciones.es/bdnstrans/GE/es/convocatorias/938686');
+});
+
+test('mapearABeca: el nombre dice qué beca es', () => {
+  const nombre = (descripcion) => abierta({ descripcion }).nombre;
+  assert.strictEqual(nombre('Resolución de 16 de diciembre de 2026, de la Dirección General de Inclusión, Convivencia y Participación por la que se efectúa la convocatoria pública de la Beca Andalucía Segunda Oportunidad curso 2026-27'),
+    'Beca Andalucía Segunda Oportunidad curso 2026-27');
+  assert.strictEqual(nombre('Resolución de 26 de noviembre de 2026 de ICEX España Exportación e Inversiones, E.P.E., por la que se convocan las Becas de Internacionalización Empresarial 52ª Promoción'),
+    'Becas de Internacionalización Empresarial 52ª Promoción');
+  assert.strictEqual(nombre('Resolución Vicerrectora Internacionalización-Universidad de Córdoba, de 29/09/2026, que aprueba la Convocatoria para la concesión de becas de movilidad para la realización de cursos cortos'),
+    'Convocatoria para la concesión de becas de movilidad para la realización de cursos cortos');
+  assert.strictEqual(nombre('CONVOCATORIA BECAS MADRES ESTUDIANTES 2026'), 'Convocatoria Becas Madres Estudiantes 2026');
+  assert.strictEqual(nombre('CONVOCATORIA PARA LA CONCESIÓN DE 10 BECAS DE LA BANDA MUNICIPAL DE MÚSICA'), 'Convocatoria para la Concesión de 10 Becas de la Banda Municipal de Música');
+});
+
+test('mapearABeca: si el nombre no cabe, la descripción lo lleva entero', () => {
+  const comun = 'AYUDAS Y BECAS PROPIAS EN EL\nMARCO DEL PROGRAMA DE INTERVENCIÓN SOCIAL HACIA ESTUDIANTADO CON NECESIDADES ESPECÍFICAS DE APOYO EDUCATIVO (NEAE) 2026/2027 ';
+  const [dos, uno] = ['Linea 2', 'Linea 1 y 3'].map((l) => abierta({ descripcion: comun + l }));
+  assert.ok(dos.nombre.endsWith('…') && dos.nombre.length <= 141);
+  assert.match(dos.descripcion, /2026\/2027 Linea 2\. /);
+  assert.match(uno.descripcion, /2026\/2027 Linea 1 y 3\. /, 'son dos becas distintas con el mismo principio');
+});
+
+test('mapearABeca: si el plazo todavía no ha empezado, se dice cuándo', () => {
+  assert.match(abierta({ fechaInicioSolicitud: '2099-03-02' }).descripcion, /Se puede pedir desde el 2 de marzo de 2099\./);
+  assert.doesNotMatch(abierta({ fechaInicioSolicitud: '2026-09-01' }).descripcion, /Se puede pedir desde/);
+});

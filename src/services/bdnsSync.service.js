@@ -28,10 +28,11 @@ function formatFecha(d) {
 // (BOE): todo en mayusculas, a veces con saltos de linea y espacios dobles
 // incrustados. Usarlo tal cual como "nombre" de la beca queda roto en las
 // tarjetas y desentona con el resto del catalogo (ej. "Beca 6000"). Se
-// colapsa el espaciado, se pasa a capitalizacion normal cuando el texto es
-// predominantemente en mayusculas, y se trunca en un limite razonable para
-// una tarjeta/titulo, cortando en palabra completa.
-function limpiarNombre(texto, esNombre = false) {
+// colapsa el espaciado y se pasa a capitalizacion normal cuando el texto es
+// predominantemente en mayusculas.
+const ENLACES = /(?<=\s)(A|Al|Con|De|Del|E|El|En|Entre|La|Las|Los|O|Para|Por|Sin|Sobre|Un|Una|Y)(?=\s)/g;
+
+function limpiarTexto(texto, esNombre = false) {
   let limpio = (texto || '').replace(/\s+/g, ' ').trim();
   if (!limpio) return limpio;
 
@@ -44,26 +45,43 @@ function limpiarNombre(texto, esNombre = false) {
   // con claridad -- si no encaja, se deja el texto tal cual, nunca se
   // arriesga a mutilarlo mal para un formato que no se ha visto en pruebas.
   if (esNombre) {
-    const m = limpio.match(/\bpor\s+la\s+que\s+se\s+(?:convocan?|aprueban?|conceden?)\s+(.+)/i);
+    const m = limpio.match(/\b(?:por\s+la\s+que\s+se|que)\s+(?:convocan?|aprueban?|conceden?|efect[uú]an?\s+la\s+convocatoria(?:\s+p[uú]blica)?\s+de)\s+(?:(?:la|las|el|los)\s+)?(.+)/i);
     if (m && m[1] && m[1].trim().length > 15) {
       limpio = m[1].trim();
+      limpio = limpio[0].toUpperCase() + limpio.slice(1);
     }
   }
 
   const letras = limpio.replace(/[^a-zA-ZÀ-ÿ]/g, '');
   const mayusculas = letras.replace(/[^A-ZÀ-Ý]/g, '');
   if (letras.length > 0 && mayusculas.length / letras.length > 0.8) {
-    limpio = limpio.toLowerCase().replace(/(^|[\s\-–—/])([a-zà-ÿ])/g, (m, sep, c) => sep + c.toUpperCase());
-  }
-
-  const MAX = 140;
-  if (limpio.length > MAX) {
-    const corte = limpio.slice(0, MAX);
-    const ultimoEspacio = corte.lastIndexOf(' ');
-    limpio = (ultimoEspacio > 80 ? corte.slice(0, ultimoEspacio) : corte) + '…';
+    limpio = limpio.toLowerCase().replace(/(^|[\s\-–—/])([a-zà-ÿ])/g, (m, sep, c) => sep + c.toUpperCase())
+      .replace(ENLACES, (palabra) => palabra.toLowerCase());
   }
   return limpio;
 }
+
+// Lo que cabe en el título de una tarjeta, cortando en palabra completa.
+const MAX_NOMBRE = 140;
+function recortar(texto) {
+  if (texto.length <= MAX_NOMBRE) return texto;
+  const corte = texto.slice(0, MAX_NOMBRE);
+  const ultimoEspacio = corte.lastIndexOf(' ');
+  return (ultimoEspacio > 80 ? corte.slice(0, ultimoEspacio) : corte) + '…';
+}
+
+// Los convenios y las subvenciones nominativas entre administraciones también
+// salen al buscar «beca», pero nadie puede pedirlos. Las ayudas directas a
+// personas sí, así que se miran las dos cosas.
+function esParaPersonas({ tipoConvocatoria, tiposBeneficiarios }) {
+  if (!/^CONCESION DIRECTA/.test(quitarAcentos(tipoConvocatoria))) return true;
+  return (tiposBeneficiarios || []).some((b) => quitarAcentos(b?.descripcion).includes('PERSONAS FISICAS'));
+}
+
+// La ficha de la convocatoria: plazos, documentos y la sede donde se pide.
+const FICHA_BDNS = 'https://www.infosubvenciones.es/bdnstrans/GE/es/convocatorias/';
+
+const enLetra = (iso) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 
 // =========================================================
 // 1. BÚSQUEDA: listar convocatorias candidatas (se filtran por región con el detalle)
@@ -203,7 +221,7 @@ function extraerFechaFin(texto) {
 }
 
 function mapearABeca(detalle, region) {
-  if (!detalle) return null;
+  if (!detalle || !esParaPersonas(detalle)) return null;
   // OJO: el flag "abierto" de la BDNS no es fiable como señal de vigencia
   // (en la práctica aparece en false incluso para convocatorias con una
   // fechaFinSolicitud real todavía futura); el único dato que importa es
@@ -216,11 +234,14 @@ function mapearABeca(detalle, region) {
 
   if (!detalle.urlBasesReguladoras) return null; // sin fuente oficial verificable, se omite
 
-  const entidad = limpiarNombre(detalle.organo?.nivel3 || detalle.organo?.nivel2 || 'Administración Pública');
+  const entidad = recortar(limpiarTexto(detalle.organo?.nivel3 || detalle.organo?.nivel2 || 'Administración Pública'));
+  const nombreEntero = limpiarTexto(detalle.descripcion, true);
+  const nombre = recortar(nombreEntero);
+  const inicio = String(detalle.fechaInicioSolicitud || '').slice(0, 10);
 
   return {
     codigo_bdns: String(detalle.codigoBDNS),
-    nombre: limpiarNombre(detalle.descripcion, true),
+    nombre,
     entidad,
     // La BDNS solo publica el presupuesto TOTAL de la convocatoria, no el
     // importe individual por beneficiario: mostrar ese total como si fuera
@@ -229,14 +250,18 @@ function mapearABeca(detalle, region) {
     // a las bases oficiales.
     importe: null,
     deadline,
-    url: detalle.urlBasesReguladoras,
-    descripcion: (detalle.descripcionFinalidad ? `${detalle.descripcionFinalidad}. ` : '') +
-      'Importe y requisitos exactos en las bases reguladoras oficiales.',
+    url: FICHA_BDNS + encodeURIComponent(detalle.codigoBDNS),
+    descripcion: [
+      nombre !== nombreEntero && `${nombreEntero.replace(/\.$/, '')}.`,
+      inicio > new Date().toISOString().slice(0, 10) && `Se puede pedir desde el ${enLetra(inicio)}.`,
+      detalle.descripcionFinalidad && `${detalle.descripcionFinalidad}.`,
+      'Importe, requisitos y cómo pedirla, en la convocatoria oficial.',
+    ].filter(Boolean).join(' '),
     tipo: clasificarTipo(detalle.descripcion),
     region,
     area: clasificarArea(detalle.sectores),
     etiquetas: ['bdns', region === 'Nacional' ? 'nacional' : 'andalucia'],
-    requisitos: ['Consulta los requisitos completos en las bases reguladoras oficiales (enlace de la beca).'],
+    requisitos: ['Consulta los requisitos completos en la convocatoria oficial (enlace de la beca).'],
     updated_at: new Date().toISOString()
   };
 }
