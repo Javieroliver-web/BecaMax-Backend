@@ -91,8 +91,7 @@ async function primeraVez(clave, minutos) {
 }
 
 async function avisarCadaTanto(clave, minutos, titulo, detalles) {
-  // Sin webhook no se gasta la clave (ni la petición a Redis).
-  if (process.env.DISCORD_WEBHOOK_URL && !(await primeraVez(String(clave).slice(0, 200), minutos))) return;
+  if (!(await primeraVez(String(clave).slice(0, 200), minutos))) return;
   await notifyDiscord(titulo, detalles);
 }
 

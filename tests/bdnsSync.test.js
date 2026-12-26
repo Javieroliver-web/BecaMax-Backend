@@ -108,7 +108,7 @@ test('syncBdns: que falle el detalle de una convocatoria no tira las demás, y t
 
 test('cron BDNS: si la base de datos no guarda, se avisa a Discord y no se responde «completada»', async () => {
   const { supabaseHttp, discordFalso, arrancarApp } = require('./helpers/servidoresFalsos');
-  const sb = await supabaseHttp({ tablas: { becas: [] } });
+  const sb = await supabaseHttp({ tablas: { becas: [], noticias: [], filtros_guardados: [], incidencias: [] } });
   const discord = await discordFalso();
   const app = await arrancarApp({ SUPABASE_URL: sb.url, DISCORD_WEBHOOK_URL: discord.url, CRON_SECRET: 'secreto' });
   const cron = async () => { const r = await fetch(`${app.base}/api/bdns/process_cron`, { headers: { authorization: 'Bearer secreto' } }); return { ...(await r.json()), http: r.status }; };
@@ -137,7 +137,7 @@ test('cron BDNS: si la base de datos no guarda, se avisa a Discord y no se respo
 
 test('cron BDNS: aunque no haya becas nuevas consulta la base, y si está parada lo dice el mismo día', async () => {
   const { supabaseHttp, arrancarApp } = require('./helpers/servidoresFalsos');
-  const sb = await supabaseHttp({ tablas: { becas: [] } });
+  const sb = await supabaseHttp({ tablas: { becas: [], noticias: [], filtros_guardados: [], incidencias: [] } });
   const app = await arrancarApp({ SUPABASE_URL: sb.url, CRON_SECRET: 'secreto', DISCORD_WEBHOOK_URL: '' });
   const cron = () => fetch(`${app.base}/api/bdns/process_cron`, { headers: { authorization: 'Bearer secreto' } });
   const errores = [];
@@ -146,7 +146,9 @@ test('cron BDNS: aunque no haya becas nuevas consulta la base, y si está parada
     await conBdnsFalsa(async (pedidas) => {
       const normal = await cron();
       assert.strictEqual(normal.status, 200);
-      assert.ok(sb.recibidas.some((x) => x.method === 'GET' && x.url.startsWith('/rest/v1/becas')), 'un día sin becas también la usa');
+      const tablas = new Set(sb.recibidas.filter((x) => x.method === 'GET').map((x) => /\/rest\/v1\/(\w+)/.exec(x.url)?.[1]));
+      assert.ok(tablas.has('becas') && tablas.size >= 4, `un día sin becas también la usa, y varias veces: ${[...tablas]}`);
+      assert.ok(sb.recibidas.every((x) => !x.url.includes('select=*')), 'solo mira si contesta: no lee datos de nadie');
 
       pedidas.length = 0;
       sb.fallos['GET /rest/v1/becas'] = [500, { message: 'proyecto en pausa' }];
@@ -156,7 +158,7 @@ test('cron BDNS: aunque no haya becas nuevas consulta la base, y si está parada
       assert.strictEqual(pedidas.length, 0, 'no se molesta a la BDNS si no hay dónde guardar');
     }, { vacia: true });
     // Sin Discord, la causa tiene que quedar al menos en los registros de Vercel.
-    assert.match(errores.join('\n'), /sincronización diaria de becas ha fallado[\s\S]*proyecto en pausa/);
+    assert.ok(errores.some((l) => l.startsWith('[Aviso sin Discord]') && l.includes('proyecto en pausa')), errores.join('\n'));
   } finally { console.error = deVerdad; [app, sb].forEach((s) => s.cerrar()); }
 });
 
@@ -190,8 +192,10 @@ const abierta = (extra) => mapearABeca(detalleBase({ textFin: '31/12/2099', ...e
 
 test('mapearABeca: un convenio o una subvención nominativa entre administraciones no es una beca que se pueda pedir', () => {
   assert.strictEqual(abierta({ descripcion: 'CONVENIO PROGRAMA BECAS FUNDACIÓN CAMPUS CÓRDOBA', tipoConvocatoria: 'Concesión directa - instrumental', tiposBeneficiarios: ENTIDADES }), null);
-  assert.ok(abierta({ tipoConvocatoria: 'Concesión directa - canónica', tiposBeneficiarios: PERSONAS }), 'las ayudas directas a personas sí');
-  assert.ok(abierta({ tipoConvocatoria: 'Concurrencia competitiva - canónica', tiposBeneficiarios: ENTIDADES }), 'una universidad marcó «jurídicas» en unas becas de movilidad (932777)');
+  // «Canónica» es la que invita a presentar solicitudes, marque lo que marque el organismo en los beneficiarios.
+  assert.ok(abierta({ tipoConvocatoria: 'Concesión directa - canónica', tiposBeneficiarios: PERSONAS }));
+  assert.ok(abierta({ descripcion: 'BECAS FULBRIGHT', tipoConvocatoria: 'Concesión directa - canónica', tiposBeneficiarios: ENTIDADES }), 'la 934290, del Ministerio de Economía');
+  assert.ok(abierta({ tipoConvocatoria: 'Concurrencia competitiva - canónica', tiposBeneficiarios: ENTIDADES }), 'la 932777, unas becas de movilidad de la Universidad de Córdoba');
   assert.ok(abierta({}), 'sin esos datos no se descarta nada');
 });
 
@@ -208,6 +212,9 @@ test('mapearABeca: el nombre dice qué beca es', () => {
     'Becas de Internacionalización Empresarial 52ª Promoción');
   assert.strictEqual(nombre('Resolución Vicerrectora Internacionalización-Universidad de Córdoba, de 29/09/2026, que aprueba la Convocatoria para la concesión de becas de movilidad para la realización de cursos cortos'),
     'Convocatoria para la concesión de becas de movilidad para la realización de cursos cortos');
+  assert.strictEqual(nombre('Resolución de 12 de diciembre de 2024 del Instituto de la Mujer, por la que se convocan las becas Leonor S'), 'Becas Leonor S');
+  assert.strictEqual(nombre('Becas que concede la Fundación Carolina para estudios de posgrado'), 'Becas que concede la Fundación Carolina para estudios de posgrado');
+  assert.strictEqual(nombre('BECAS DE LA BANDA DE MÚSICA DE LA ALGABA Y EL PUERTO DE SANTA MARÍA'), 'Becas de la Banda de Música de La Algaba y El Puerto de Santa María');
   assert.strictEqual(nombre('CONVOCATORIA BECAS MADRES ESTUDIANTES 2026'), 'Convocatoria Becas Madres Estudiantes 2026');
   assert.strictEqual(nombre('CONVOCATORIA PARA LA CONCESIÓN DE 10 BECAS DE LA BANDA MUNICIPAL DE MÚSICA'), 'Convocatoria para la Concesión de 10 Becas de la Banda Municipal de Música');
 });
@@ -223,4 +230,6 @@ test('mapearABeca: si el nombre no cabe, la descripción lo lleva entero', () =>
 test('mapearABeca: si el plazo todavía no ha empezado, se dice cuándo', () => {
   assert.match(abierta({ fechaInicioSolicitud: '2099-03-02' }).descripcion, /Se puede pedir desde el 2 de marzo de 2099\./);
   assert.doesNotMatch(abierta({ fechaInicioSolicitud: '2026-09-01' }).descripcion, /Se puede pedir desde/);
+  // Lo primero: la tarjeta y el correo solo enseñan el principio.
+  assert.match(abierta({ descripcion: 'Becas de estudio '.repeat(12), fechaInicioSolicitud: '2099-03-02' }).descripcion, /^Se puede pedir desde/);
 });

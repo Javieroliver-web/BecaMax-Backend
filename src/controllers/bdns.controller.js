@@ -2,6 +2,7 @@ const { serverError } = require('../utils/serverError');
 const { createClient } = require('@supabase/supabase-js');
 const { syncBdns } = require('../services/bdnsSync.service');
 const { notifyDiscord } = require('../utils/discordAlert');
+const { withTimeout } = require('../utils/withTimeout');
 
 const initSupabaseAdmin = () =>
     createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY, {
@@ -32,10 +33,12 @@ const syncBdnsCron = async (req, res) => {
 
         const supabase = initSupabaseAdmin();
         // Supabase pausa la base si pasa una semana casi sin uso, y los días sin
-        // becas nuevas syncBdns no la toca. Esta lectura la mantiene despierta y,
-        // si ya está parada, lo dice hoy y no cuando alguien no pueda entrar.
-        const { error: sinBase } = await supabase.from('becas').select('id').limit(1);
-        if (sinBase) throw new Error(`la base de datos no contesta: ${sinBase.message}`);
+        // becas nuevas syncBdns no la toca. Estas consultas ayudan a que no se
+        // duerma y, si está parada, lo dicen hoy y no cuando alguien no pueda entrar.
+        for (const tabla of ['becas', 'noticias', 'filtros_guardados', 'incidencias']) {
+            const { error } = await withTimeout(supabase.from(tabla).select('id').limit(1), 10000, 'Supabase');
+            if (error) throw new Error(`la base de datos no contesta (${tabla}): ${error.message}`);
+        }
 
         const resultado = await syncBdns(DIAS_HACIA_ATRAS_CRON, supabase);
 

@@ -32,6 +32,9 @@ function formatFecha(d) {
 // predominantemente en mayusculas.
 const ENLACES = /(?<=\s)(A|Al|Con|De|Del|E|El|En|Entre|La|Las|Los|O|Para|Por|Sin|Sobre|Un|Una|Y)(?=\s)/g;
 
+// …menos el artículo que es parte del nombre de un municipio andaluz.
+const PUEBLOS = /\b(?:el|la|los|las)(?= (?:Algaba|Barrios|Cabezas|Campana|Carlota|Carolina|Carpio|Coronil|Cuervo|Ejido|Gabias|Guardia|Línea|Luisiana|Palacios|Palma del|Pedroso|Puebla de|Puerto de Santa|Rambla|Rinconada|Roda|Rubio|Saucejo|Villares|Viso del|Zubia)\b)/g;
+
 function limpiarTexto(texto, esNombre = false) {
   let limpio = (texto || '').replace(/\s+/g, ' ').trim();
   if (!limpio) return limpio;
@@ -45,8 +48,11 @@ function limpiarTexto(texto, esNombre = false) {
   // con claridad -- si no encaja, se deja el texto tal cual, nunca se
   // arriesga a mutilarlo mal para un formato que no se ha visto en pruebas.
   if (esNombre) {
-    const m = limpio.match(/\b(?:por\s+la\s+que\s+se|que)\s+(?:convocan?|aprueban?|conceden?|efect[uú]an?\s+la\s+convocatoria(?:\s+p[uú]blica)?\s+de)\s+(?:(?:la|las|el|los)\s+)?(.+)/i);
-    if (m && m[1] && m[1].trim().length > 15) {
+    // El «que aprueba…» suelto, solo si de verdad es una resolución: «Becas que
+    // concede la Fundación X» ya dice lo que es.
+    const enlace = /^(?:extracto\b.*?\b)?(?:resoluci|acuerdo|decreto|orden\b)/i.test(limpio) ? 'por\\s+la\\s+que\\s+se|que' : 'por\\s+la\\s+que\\s+se';
+    const m = limpio.match(new RegExp(String.raw`\b(?:${enlace})\s+(?:convocan?|aprueban?|conceden?|efect[uú]an?\s+la\s+convocatoria(?:\s+p[uú]blica)?\s+de)\s+(?:(?:la|las|el|los)\s+)?(.+)`, 'i'));
+    if (m && m[1] && m[1].trim().length >= 8) {
       limpio = m[1].trim();
       limpio = limpio[0].toUpperCase() + limpio.slice(1);
     }
@@ -56,7 +62,8 @@ function limpiarTexto(texto, esNombre = false) {
   const mayusculas = letras.replace(/[^A-ZÀ-Ý]/g, '');
   if (letras.length > 0 && mayusculas.length / letras.length > 0.8) {
     limpio = limpio.toLowerCase().replace(/(^|[\s\-–—/])([a-zà-ÿ])/g, (m, sep, c) => sep + c.toUpperCase())
-      .replace(ENLACES, (palabra) => palabra.toLowerCase());
+      .replace(ENLACES, (palabra) => palabra.toLowerCase())
+      .replace(PUEBLOS, (articulo) => articulo[0].toUpperCase() + articulo.slice(1));
   }
   return limpio;
 }
@@ -71,12 +78,9 @@ function recortar(texto) {
 }
 
 // Los convenios y las subvenciones nominativas entre administraciones también
-// salen al buscar «beca», pero nadie puede pedirlos. Las ayudas directas a
-// personas sí, así que se miran las dos cosas.
-function esParaPersonas({ tipoConvocatoria, tiposBeneficiarios }) {
-  if (!/^CONCESION DIRECTA/.test(quitarAcentos(tipoConvocatoria))) return true;
-  return (tiposBeneficiarios || []).some((b) => quitarAcentos(b?.descripcion).includes('PERSONAS FISICAS'));
-}
+// salen al buscar «beca», pero nadie puede pedirlos. La BDNS los marca como
+// «instrumental»; las «canónicas» sí invitan a presentar solicitudes.
+const sePuedePedir = ({ tipoConvocatoria }) => !/INSTRUMENTAL/.test(quitarAcentos(tipoConvocatoria));
 
 // La ficha de la convocatoria: plazos, documentos y la sede donde se pide.
 const FICHA_BDNS = 'https://www.infosubvenciones.es/bdnstrans/GE/es/convocatorias/';
@@ -221,7 +225,7 @@ function extraerFechaFin(texto) {
 }
 
 function mapearABeca(detalle, region) {
-  if (!detalle || !esParaPersonas(detalle)) return null;
+  if (!detalle || !sePuedePedir(detalle)) return null;
   // OJO: el flag "abierto" de la BDNS no es fiable como señal de vigencia
   // (en la práctica aparece en false incluso para convocatorias con una
   // fechaFinSolicitud real todavía futura); el único dato que importa es
@@ -252,8 +256,9 @@ function mapearABeca(detalle, region) {
     deadline,
     url: FICHA_BDNS + encodeURIComponent(detalle.codigoBDNS),
     descripcion: [
-      nombre !== nombreEntero && `${nombreEntero.replace(/\.$/, '')}.`,
+      // Lo primero, porque la tarjeta y el correo solo enseñan el principio.
       inicio > new Date().toISOString().slice(0, 10) && `Se puede pedir desde el ${enLetra(inicio)}.`,
+      nombre !== nombreEntero && `${nombreEntero.replace(/\.$/, '')}.`,
       detalle.descripcionFinalidad && `${detalle.descripcionFinalidad}.`,
       'Importe, requisitos y cómo pedirla, en la convocatoria oficial.',
     ].filter(Boolean).join(' '),

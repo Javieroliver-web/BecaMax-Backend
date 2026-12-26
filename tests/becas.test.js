@@ -112,3 +112,12 @@ test('con Redis, el aviso se comparte entre instancias; si Redis falla, avisa ig
     redis.closeAllConnections(); redis.close();
   }
 });
+
+test('sin Discord, los registros tampoco se llenan con el mismo aviso en cada visita', async () => {
+  const webhook = process.env.DISCORD_WEBHOOK_URL; const deVerdad = console.error; const lineas = [];
+  process.env.DISCORD_WEBHOOK_URL = ''; console.error = (...a) => lineas.push(a.map(String).join(' '));
+  try {
+    for (let i = 0; i < 5; i++) await avisarCadaTanto('prueba-sin-discord', 60, 'la base no contesta');
+  } finally { process.env.DISCORD_WEBHOOK_URL = webhook; console.error = deVerdad; }
+  assert.strictEqual(lineas.filter((l) => l.includes('la base no contesta')).length, 1);
+});
