@@ -179,24 +179,24 @@ function fechaValida(a, m, d) {
 // hábiles a partir del 1 de octubre», «Inicio: 1/10/2027».
 const FECHA_DE_PARTIDA = /\b(DIAS|SEMANAS?|MES|MESES|CONTAR|CONTAD[OA]S?|SIGUIENTES?|DESPUES|DESDE|A PARTIR|INICIO|COMIENZO|APERTURA|ABRE|PUBLICACION)\b/;
 
+function fechasDeCierre(t) {
+  if (FECHA_DE_PARTIDA.test(t)) return [];
+  const fechas = [];
+  for (const m of t.matchAll(/\b(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})\b/g)) fechas.push(fechaValida(Number(m[3]), Number(m[2]), Number(m[1])));
+  for (const m of t.matchAll(/\b(\d{1,2})\s+(?:DE\s+)?([A-Z]+)\s+(?:DE\s+|DEL\s+)?(\d{4})\b/g)) {
+    if (MESES[m[2]]) fechas.push(fechaValida(Number(m[3]), MESES[m[2]], Number(m[1])));
+  }
+  return fechas.filter(Boolean);
+}
+
 function extraerFechaFin(texto) {
   const entero = quitarAcentos(texto);
   if (!entero) return null;
-  // Con «hasta», lo de antes habla del inicio: solo cuenta lo que sigue, también
-  // para buscar la fecha («desde el 1 de octubre hasta agotar el crédito»).
-  const hasta = entero.lastIndexOf('HASTA');
-  const t = hasta < 0 ? entero : entero.slice(hasta);
-  if (FECHA_DE_PARTIDA.test(t)) return null;
-  const encontradas = new Set();
-  for (const m of t.matchAll(/\b(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})\b/g)) {
-    const f = fechaValida(Number(m[3]), Number(m[2]), Number(m[1]));
-    if (f) encontradas.add(f);
-  }
-  for (const m of t.matchAll(/\b(\d{1,2})\s+(?:DE\s+)?([A-Z]+)\s+(?:DE\s+|DEL\s+)?(\d{4})\b/g)) {
-    const mes = MESES[m[2]];
-    const f = mes && fechaValida(Number(m[3]), mes, Number(m[1]));
-    if (f) encontradas.add(f);
-  }
+  // Con «hasta», lo de antes habla del inicio («desde el 1 de octubre hasta agotar
+  // el crédito»), salvo que detrás venga la hora («el 30 de noviembre hasta las 23:59»).
+  const [antes, ...hastas] = entero.split('HASTA');
+  const valen = !hastas.length || /^\s*LAS?\s+\d/.test(hastas[0]) ? [antes, ...hastas] : hastas;
+  const encontradas = new Set(valen.flatMap(fechasDeCierre));
   // Dos fechas distintas (p. ej. "del 1/10/2026 al 30/10/2026") ya no son
   // inequívocas: mejor no mostrar la beca que mostrar un plazo equivocado.
   return encontradas.size === 1 ? [...encontradas][0] : null;

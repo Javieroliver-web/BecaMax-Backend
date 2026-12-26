@@ -59,6 +59,9 @@ test('extraerFechaFin: con «hasta», una fecha de antes tampoco es la de cierre
     'A partir del 1/10/2027 y hasta fin de fondos',
     'Desde el 1/10/2027 hasta el 30 de noviembre',
     'Desde el 01/10/2027 hasta el 31/10',
+    'Del 1 de octubre de 2027 hasta agotar el crédito',
+    '1/10/2027 hasta agotar el crédito',
+    'Hasta el 30/10/2027 o hasta el 15/11/2027',
   ]) assert.strictEqual(extraerFechaFin(texto), null, texto);
 });
 
@@ -67,6 +70,10 @@ test('extraerFechaFin: «desde … hasta el FECHA» sí dice cuándo cierra', ()
   assert.strictEqual(extraerFechaFin('Desde la publicación hasta las 14:00 horas del día 30/10/2027'), '2027-10-30');
   assert.strictEqual(extraerFechaFin('Hasta el día 30 de octubre de 2027 inclusive'), '2027-10-30');
   assert.strictEqual(extraerFechaFin('Desde el 1/10/2027 hasta el 30 de noviembre de 2027'), '2027-11-30');
+  // Dos de verdad de la BDNS (931148 y 930992): la fecha va en el primer «hasta», o delante de la hora.
+  assert.strictEqual(extraerFechaFin('HASTA EL 31/12/2026 O HASTA AGOTAR EL PRESUPUESTO'), '2026-12-31');
+  assert.strictEqual(extraerFechaFin('EL 30 DE NOVIEMBRE DE 2026 HASTA LAS 23:59'), '2026-11-30');
+  assert.strictEqual(extraerFechaFin('Hasta agotar el crédito y, como máximo, hasta el 30/10/2027'), '2027-10-30');
 });
 
 const { syncBdns } = require('../src/services/bdnsSync.service');
