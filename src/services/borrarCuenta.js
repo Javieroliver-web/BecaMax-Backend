@@ -11,8 +11,8 @@
 const { notifyDiscord } = require('../utils/discordAlert');
 
 const FOTOS_POR_PAGINA = 100;
-// Falta ejecutar un SQL: sin permiso (42501) o sin tabla (42P01, PGRST205).
-const FALTA_SQL = new Set(['42501', '42P01', 'PGRST205']);
+const SIN_PERMISO = '42501';                              // falta ejecutar un SQL: los datos siguen ahí
+const SIN_TABLA = new Set(['42P01', 'PGRST205']);         // no hay tabla, así que tampoco hay nada suyo que borrar
 
 async function borrarFotos(supabase, id) {
   const bucket = supabase.storage.from('avatars');
@@ -33,8 +33,8 @@ async function borrarCuenta(supabase, { id, email }) {
   const pendientes = [];
   const borrarFilas = async (tabla, columna, valor) => {
     const { error } = await supabase.from(tabla).delete().eq(columna, valor);
-    if (!error) return;
-    if (!FALTA_SQL.has(error.code)) throw new Error(`${tabla}: ${error.message}`);
+    if (!error || SIN_TABLA.has(error.code)) return;
+    if (error.code !== SIN_PERMISO) throw new Error(`${tabla}: ${error.message}`);
     pendientes.push(`${tabla}: ${error.message}`);
   };
   await borrarFilas('incidencias', 'user_id', id);

@@ -53,10 +53,20 @@ test('extraerFechaFin: la fecha en la que EMPIEZA a contar un plazo no es la de 
   ]) assert.strictEqual(extraerFechaFin(texto), null, texto);
 });
 
+test('extraerFechaFin: con «hasta», una fecha de antes tampoco es la de cierre', () => {
+  for (const texto of [
+    'Desde el 1 de octubre de 2027 hasta agotar el crédito',
+    'A partir del 1/10/2027 y hasta fin de fondos',
+    'Desde el 1/10/2027 hasta el 30 de noviembre',
+    'Desde el 01/10/2027 hasta el 31/10',
+  ]) assert.strictEqual(extraerFechaFin(texto), null, texto);
+});
+
 test('extraerFechaFin: «desde … hasta el FECHA» sí dice cuándo cierra', () => {
   assert.strictEqual(extraerFechaFin('Desde el día siguiente a la publicación hasta el 30 de octubre de 2027'), '2027-10-30');
   assert.strictEqual(extraerFechaFin('Desde la publicación hasta las 14:00 horas del día 30/10/2027'), '2027-10-30');
   assert.strictEqual(extraerFechaFin('Hasta el día 30 de octubre de 2027 inclusive'), '2027-10-30');
+  assert.strictEqual(extraerFechaFin('Desde el 1/10/2027 hasta el 30 de noviembre de 2027'), '2027-11-30');
 });
 
 const { syncBdns } = require('../src/services/bdnsSync.service');

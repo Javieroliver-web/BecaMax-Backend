@@ -180,10 +180,13 @@ function fechaValida(a, m, d) {
 const FECHA_DE_PARTIDA = /\b(DIAS|SEMANAS?|MES|MESES|CONTAR|CONTAD[OA]S?|SIGUIENTES?|DESPUES|DESDE|A PARTIR|INICIO|COMIENZO|APERTURA|ABRE|PUBLICACION)\b/;
 
 function extraerFechaFin(texto) {
-  const t = quitarAcentos(texto);
-  if (!t) return null;
-  // Con «hasta», lo de antes puede hablar del inicio: solo cuenta lo que sigue.
-  if (FECHA_DE_PARTIDA.test(t.slice(t.lastIndexOf('HASTA') + 1))) return null;
+  const entero = quitarAcentos(texto);
+  if (!entero) return null;
+  // Con «hasta», lo de antes habla del inicio: solo cuenta lo que sigue, también
+  // para buscar la fecha («desde el 1 de octubre hasta agotar el crédito»).
+  const hasta = entero.lastIndexOf('HASTA');
+  const t = hasta < 0 ? entero : entero.slice(hasta);
+  if (FECHA_DE_PARTIDA.test(t)) return null;
   const encontradas = new Set();
   for (const m of t.matchAll(/\b(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})\b/g)) {
     const f = fechaValida(Number(m[3]), Number(m[2]), Number(m[1]));

@@ -77,6 +77,13 @@ test('sin el SQL de permisos ejecutado, la cuenta se borra igual y se avisa de l
   assert.doesNotMatch(JSON.stringify(discord.avisos[0]), new RegExp(`${ANA}|example\\.com`, 'i'));
 });
 
+test('si el boletín no se ha montado nunca, no queda nada suyo ahí y no se avisa de nada', async () => {
+  delete sb.tablas.suscriptores_boletin;
+  assert.strictEqual((await borrar('token-ana')).status, 200);
+  assert.ok(!sb.usuarios[ANA]);
+  assert.strictEqual(discord.avisos.length, 0);
+});
+
 test('cuando la borra el administrador se va lo mismo', async () => {
   const r = await fetch(`${app.base}/api/admin/users/${ANA}`, { method: 'DELETE', headers: { cookie: 'sb-access-token=token-luis' } });
   assert.strictEqual(r.status, 200);

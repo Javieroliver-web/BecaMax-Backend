@@ -32,8 +32,12 @@ BEGIN
     RAISE EXCEPTION 'Not authenticated';
   END IF;
 
-  DELETE FROM public.suscriptores_boletin
-  WHERE email = (SELECT lower(u.email) FROM auth.users u WHERE u.id = auth.uid());
+  -- Solo si el boletín está montado (boletin_setup.sql): sin esta comprobación,
+  -- la función entera fallaba y nadie podía eliminar su cuenta.
+  IF to_regclass('public.suscriptores_boletin') IS NOT NULL THEN
+    EXECUTE 'DELETE FROM public.suscriptores_boletin
+             WHERE email = (SELECT lower(u.email) FROM auth.users u WHERE u.id = $1)' USING auth.uid();
+  END IF;
 
   -- Borrar físicamente al usuario de auth.users
   -- Debido al ON DELETE CASCADE, esto purgará automáticamente:
