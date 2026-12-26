@@ -48,6 +48,18 @@ test.beforeEach(() => {
 const cron = (secreto = 'secreto-de-prueba') => fetch(`${app.base}/api/alerts/process_cron`, {
   headers: secreto ? { authorization: `Bearer ${secreto}` } : {},
 });
+test('sin clave para mandar correos, las alertas están apagadas: ni error ni un aviso cada mañana', async () => {
+  const clave = process.env.RESEND_API_KEY;
+  process.env.RESEND_API_KEY = '';
+  try {
+    const antes = discord.avisos.length;
+    const r = await cron();
+    assert.strictEqual(r.status, 200);
+    assert.match((await r.json()).message, /apagad/i);
+    assert.strictEqual(discord.avisos.length, antes);
+  } finally { process.env.RESEND_API_KEY = clave; }
+});
+
 const DOMINIO_SIN_VERIFICAR = { statusCode: 403, name: 'validation_error', message: 'The becamax.es domain is not verified.' };
 
 test('sin CRON_SECRET no se envía ni se lee nada', async () => {

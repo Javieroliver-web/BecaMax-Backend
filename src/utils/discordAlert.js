@@ -1,8 +1,8 @@
 // Avisos de fallos del backend a Discord.
 //
 // Webhook en la variable de entorno DISCORD_WEBHOOK_URL del proyecto de Vercel.
-// Sin ella no se avisa (solo queda el console.error de siempre), para que el
-// backend funcione igual en local o sin configurar.
+// Sin ella el aviso se escribe en los registros, y el backend funciona igual en
+// local o sin configurar.
 //
 // En Vercel la función se congela en cuanto se envía la respuesta: hay que
 // hacer `await notifyDiscord(...)` ANTES de responder o el aviso se pierde.
@@ -10,7 +10,6 @@
 const { withTimeout } = require('./withTimeout');
 
 const MAX_FIELD = 1000;
-let warnedMissing = false;
 
 const clip = (value, max = MAX_FIELD) => {
   const text = typeof value === 'string' ? value : JSON.stringify(value);
@@ -26,10 +25,8 @@ const clip = (value, max = MAX_FIELD) => {
 async function notifyDiscord(title, { error, fields = {} } = {}) {
   const webhookUrl = process.env.DISCORD_WEBHOOK_URL;
   if (!webhookUrl) {
-    if (!warnedMissing) {
-      console.warn('[discordAlert] DISCORD_WEBHOOK_URL no configurada: los fallos no se avisan a Discord.');
-      warnedMissing = true;
-    }
+    // Sin Discord, que la causa quede al menos en los registros.
+    console.error('[Aviso sin Discord]', title, error ?? '', Object.keys(fields).length ? JSON.stringify(fields) : '');
     return;
   }
 

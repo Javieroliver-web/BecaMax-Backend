@@ -31,6 +31,12 @@ const syncBdnsCron = async (req, res) => {
         }
 
         const supabase = initSupabaseAdmin();
+        // Supabase pausa la base si pasa una semana casi sin uso, y los días sin
+        // becas nuevas syncBdns no la toca. Esta lectura la mantiene despierta y,
+        // si ya está parada, lo dice hoy y no cuando alguien no pueda entrar.
+        const { error: sinBase } = await supabase.from('becas').select('id').limit(1);
+        if (sinBase) throw new Error(`la base de datos no contesta: ${sinBase.message}`);
+
         const resultado = await syncBdns(DIAS_HACIA_ATRAS_CRON, supabase);
 
         // syncBdns no lanza si la base de datos rechaza una fila: lo cuenta.

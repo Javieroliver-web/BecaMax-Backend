@@ -265,8 +265,8 @@ const sendAlertsCron = async (req, res) => {
 
         const correo = crearCorreo(process.env, process.env.ALERTAS_FROM || REMITENTE_POR_DEFECTO);
         if (!correo) {
-            await notifyDiscord('Cron de alertas: RESEND_API_KEY no está definida, no se envían alertas');
-            return res.status(500).json({ status: 'error', message: 'RESEND_API_KEY no está definida.' });
+            // Apagadas a propósito hasta tener un dominio verificado, como el boletín: no es un fallo.
+            return res.status(200).json({ status: 'success', message: 'Alertas apagadas (falta RESEND_API_KEY).' });
         }
         const supabase = initSupabaseAdmin();
         const resumen = await enviarAlertas(supabase, correo);

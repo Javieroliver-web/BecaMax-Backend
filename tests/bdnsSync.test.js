@@ -79,14 +79,14 @@ test('extraerFechaFin: «desde … hasta el FECHA» sí dice cuándo cierra', ()
 const { syncBdns } = require('../src/services/bdnsSync.service');
 
 // La BDNS de mentira: una convocatoria buena y otra cuyo detalle no responde.
-async function conBdnsFalsa(accion, { roto = [] } = {}) {
+async function conBdnsFalsa(accion, { roto = [], vacia = false } = {}) {
   const real = globalThis.fetch;
   const pedidas = [];
   globalThis.fetch = async (url, init) => {
     const u = String(url);
     if (!u.includes('infosubvenciones')) return real(url, init);
     pedidas.push({ url: u, senal: init?.signal });
-    if (u.includes('/busqueda')) return Response.json({ totalPages: 1, content: ['1', '2'].map((numeroConvocatoria) => ({ numeroConvocatoria, nivel1: 'ESTADO' })) });
+    if (u.includes('/busqueda')) return Response.json({ totalPages: 1, content: (vacia ? [] : ['1', '2']).map((numeroConvocatoria) => ({ numeroConvocatoria, nivel1: 'ESTADO' })) });
     const num = new URL(u).searchParams.get('numConv');
     if (roto.includes(num)) throw new Error('sin conexión');
     return Response.json(detalleBase({ codigoBDNS: num, textFin: '31/12/2099' }));
@@ -133,6 +133,31 @@ test('cron BDNS: si la base de datos no guarda, se avisa a Discord y no se respo
       assert.strictEqual(discord.avisos.length, 1);
     });
   } finally { [app, sb, discord].forEach((s) => s.cerrar()); }
+});
+
+test('cron BDNS: aunque no haya becas nuevas consulta la base, y si está parada lo dice el mismo día', async () => {
+  const { supabaseHttp, arrancarApp } = require('./helpers/servidoresFalsos');
+  const sb = await supabaseHttp({ tablas: { becas: [] } });
+  const app = await arrancarApp({ SUPABASE_URL: sb.url, CRON_SECRET: 'secreto', DISCORD_WEBHOOK_URL: '' });
+  const cron = () => fetch(`${app.base}/api/bdns/process_cron`, { headers: { authorization: 'Bearer secreto' } });
+  const errores = [];
+  const deVerdad = console.error;
+  try {
+    await conBdnsFalsa(async (pedidas) => {
+      const normal = await cron();
+      assert.strictEqual(normal.status, 200);
+      assert.ok(sb.recibidas.some((x) => x.method === 'GET' && x.url.startsWith('/rest/v1/becas')), 'un día sin becas también la usa');
+
+      pedidas.length = 0;
+      sb.fallos['GET /rest/v1/becas'] = [500, { message: 'proyecto en pausa' }];
+      console.error = (...a) => errores.push(a.map(String).join(' '));
+      const parada = await cron();
+      assert.strictEqual(parada.status, 500);
+      assert.strictEqual(pedidas.length, 0, 'no se molesta a la BDNS si no hay dónde guardar');
+    }, { vacia: true });
+    // Sin Discord, la causa tiene que quedar al menos en los registros de Vercel.
+    assert.match(errores.join('\n'), /sincronización diaria de becas ha fallado[\s\S]*proyecto en pausa/);
+  } finally { console.error = deVerdad; [app, sb].forEach((s) => s.cerrar()); }
 });
 
 test('regionDe: Estado es Nacional; ES61x es Andalucía; el resto se descarta', () => {
