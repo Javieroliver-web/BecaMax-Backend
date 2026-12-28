@@ -121,3 +121,10 @@ test('sin Discord, los registros tampoco se llenan con el mismo aviso en cada vi
   } finally { process.env.DISCORD_WEBHOOK_URL = webhook; console.error = deVerdad; }
   assert.strictEqual(lineas.filter((l) => l.includes('la base no contesta')).length, 1);
 });
+
+test('la ficha dice si sale de la base de datos o de la lista de reserva', async () => {
+  assert.strictEqual((await pedir('/api/becas/2')).meta.fuente, 'supabase');
+  assert.strictEqual((await pedir('/api/becas/987654')).status, 404);
+  sb.fallos['GET /rest/v1/becas'] = [400, { message: 'base de datos en pausa' }];
+  assert.strictEqual((await pedir('/api/becas/1')).meta.fuente, 'estatico');
+});

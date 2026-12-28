@@ -116,7 +116,7 @@ const getBecaById = async (req, res) => {
             return res.status(404).json({ status: 'error', message: 'Beca no encontrada' });
         }
 
-        res.json({ status: 'success', data: beca });
+        res.json({ status: 'success', data: beca, meta: { fuente } });
 
     } catch (error) {
         console.error('Error en getBecaById:', error);
